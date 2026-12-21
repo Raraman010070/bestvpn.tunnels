@@ -1,20 +1,26 @@
 #!/usr/bin/env python3
-"""TCP Pilot | One client-first TCP service over dedicated TLS 1.3 connections.
+"""TCP Pilot 2 | Multiple TCP ports over dedicated, mutually authenticated TLS links.
 
-Install on the entry server. Supply the two IPv4 addresses and the Xray
-port as flags or let the installer ask. The exit server is configured over SSH.
-Use --enable for startup after reboot. Use --tester to limit client access.
-Only the link between servers is protected by this relay.
+Run install on the entry host. Supply addresses and --ports or answer the
+prompts. Use a list like 18001,18002,18003,20000-20004. Each user TCP
+port has the same number on both hosts. There is no port translation.
+
+Use list, add, remove-ports, status, probe or remove on the entry host.
+Only the inter-server link has added TLS. See README.md for requirements.
 """
+
 import argparse
 import asyncio as a
 import collections
+import contextlib
+import fcntl
 import ipaddress
 import json
 import math
 import os
 from pathlib import Path
 import random
+import re
 import shlex
 import shutil
 import signal
@@ -23,13 +29,17 @@ import ssl
 import struct
 import subprocess as sp
 import sys
+import tempfile
 import time
 
 NAME = 'tcp-pilot'
 BASE = Path('/etc') / NAME
 UNIT = Path('/etc/systemd/system') / (NAME + '.service')
 RUN = Path('/run') / NAME
-MARK = 'tcp-pilot-v1'
+MARK = 'tcp-pilot-v2'
+MAX_PORTS = 512
+MAX_RECORD = 65536
+CONTROL = 'control.sock'
 DNS = 'relay.tcp-pilot.internal'
 CHUNK, MAX_ACTIVE = 32768, 160
 clock = time.monotonic
@@ -37,6 +47,50 @@ wait = a.wait_for
 
 def log(msg):
     print(msg, flush=True)
+
+def number(value):
+    s = str(value).strip()
+    if not s.isdecimal() or not 1 <= int(s) <= 65535:
+        raise ValueError(f'Invalid TCP port: {s!r} (expected 1..65535)')
+    return int(s)
+
+
+def ports_from_text(text):
+    """One integer per user port. A range expands to individual integers."""
+    result = set()
+    text = text.strip().replace('،', ',')
+    if not text or re.search(r'(?:^|,)\s*(?:,|$)', text):
+        raise ValueError('Specify user ports, e.g. 18001,18002,18003-18005')
+    for item in re.split(r'[,\s]+', text):
+        if not re.fullmatch(r'\d+(?:-\d+)?', item):
+            raise ValueError('Only same-number ports are allowed, e.g. 18001,18002')
+        bounds = item.split('-')
+        start, end = number(bounds[0]), number(bounds[-1])
+        if start > end or end - start >= MAX_PORTS:
+            raise ValueError(f'Invalid or excessive port range: {item}')
+        for port in range(start, end+1):
+            if port in result:
+                raise ValueError(f'Duplicate port {port}')
+            result.add(port)
+            if len(result) > MAX_PORTS:
+                raise ValueError(f'Maximum {MAX_PORTS} user ports per pair')
+    return sorted(result)
+
+
+def validated(ports, link):
+    if not isinstance(ports, list) or not 1 <= len(ports) <= MAX_PORTS:
+        raise ValueError(f'Choose 1 to {MAX_PORTS} user ports')
+    for p in ports:
+        if type(p) is not int or number(p) == link:
+            raise ValueError(f'Invalid user port or collision with link TCP {link}')
+    if len(ports) != len(set(ports)):
+        raise ValueError('Duplicate user port')
+    return sorted(ports)
+
+
+def describe(cfg):
+    log(f"Link {cfg['ir']} -> {cfg['de']}:{cfg['link']} | shared pool {cfg['pool']}")
+    log("User ports (same on both hosts): "+','.join(map(str, cfg['ports'])))
 
 def tls_context(server, folder):
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER if server else ssl.PROTOCOL_TLS_CLIENT)
@@ -130,6 +184,10 @@ class Pilot:
     def __init__(self, cfg, creds, status=None):
         self.cfg, self.status = cfg, status
         self.server = cfg['role'] == 'exit'
+        self.ports = validated(cfg['ports'], cfg['link'])
+        self.listeners = {}
+        self.control = None
+        self.change_lock = a.Lock()
         self.ctx = tls_context(self.server, creds)
         self.peer = ssl.PEM_cert_to_DER_cert((creds / 'peer.pem').read_text())
         self.pool = {}
@@ -155,6 +213,7 @@ class Pilot:
 
     async def connect(self):
         r, w = await a.open_connection(self.cfg['de'], self.cfg['link'],
+                                       local_addr=(self.cfg['ir'], 0),
                                        ssl=self.ctx, server_hostname=DNS, ssl_handshake_timeout=5)
         try:
             self.check_peer(w)
@@ -224,6 +283,9 @@ class Pilot:
         if self.cfg['tester'] and w.get_extra_info('peername')[0] != self.cfg['tester']:
             self.stats['acl_denied'] += 1
             return
+        front = w.get_extra_info('sockname')[1]
+        if front not in self.ports:
+            return
         tune(w)
         try:
             first = await wait(r.read(CHUNK), 10)
@@ -231,15 +293,17 @@ class Pilot:
             return
         if not first:
             return
+
         t0 = clock()
         tr, tw = await self.take()
         try:
-            # First bytes go with the open command. No extra round trip for READY.
-            tw.write(b'O' + struct.pack('!H', len(first)) + first)
+            # The port comes from the kernel's local socket address, not client bytes.
+            tw.write(struct.pack('!cHH', b'F', front, len(first)) + first)
+
             await tw.drain()
             self.stats['to_tls'] += len(first)
             if await wait(tr.readexactly(1), 8) != b'Y':
-                raise ConnectionError('exit cannot reach the local Xray inbound')
+                raise ConnectionError('exit rejected port or backend unavailable')
             self.stats['opened'] += 1
             await relay((r, w), (tr, tw), self.stats, self.samples, t0)
         finally:
@@ -260,11 +324,18 @@ class Pilot:
                 w.write(b'P')
                 await w.drain()
                 continue
-            if cmd not in (b'O', b'T'):
+            if cmd not in (b'F', b'Q'):
                 return
             break
+        port, = struct.unpack('!H', await wait(r.readexactly(2), 5))
+        # Never connect to a destination outside the exit's configured port list.
+        if port not in self.ports:
+            self.stats['port_denied'] += 1
+            w.write(b'N')
+            await w.drain()
+            return
         try:
-            pr, pw = await wait(a.open_connection('127.0.0.1', self.cfg['backend']), 3)
+            pr, pw = await wait(a.open_connection('127.0.0.1', port), 3)
         except OSError as exc:
             self.error('backend_errors', exc)
             w.write(b'N')
@@ -274,7 +345,7 @@ class Pilot:
             tune(pw)
             w.write(b'Y')
             await w.drain()
-            if cmd == b'O':
+            if cmd == b'F':
                 self.stats['opened'] += 1
                 await relay((pr, pw), (r, w), self.stats)
         finally:
@@ -302,7 +373,7 @@ class Pilot:
         def pct(q):
             return times[math.ceil(q * len(times)) - 1] if times else None
         return dict(role=self.cfg['role'], uptime_s=int(clock()-self.since),
-                    ready=len(self.pool), open_sockets=self.active, local_link_cc=self.cc,
+                    port_count=len(self.ports), ready=len(self.pool), open_sockets=self.active, local_link_cc=self.cc,
                     peer_link_cc=self.far_cc, reply_samples=len(times),
                     first_reply_p50_ms=pct(.5), first_reply_p95_ms=pct(.95), **self.stats)
 
@@ -314,22 +385,73 @@ class Pilot:
                 tmp.replace(self.status)
             await a.sleep(3)
 
+    async def reconfigure(self, ports):
+        """Bind all new listeners first. Keep accepted sessions alive."""
+        async with self.change_lock:
+            ports = validated(ports, self.cfg['link'])
+            desired = {self.cfg['link']} if self.server else set(ports)
+            new = {}
+            kw = dict(ssl=self.ctx, ssl_handshake_timeout=5) if self.server else {}
+            try:
+                for p in sorted(desired - self.listeners.keys()):
+                    new[p] = await a.start_server(
+                        self.accept, self.cfg['de' if self.server else 'ir'], p, backlog=256,
+                        start_serving=False, **kw)
+                for listener in new.values():
+                    await listener.start_serving()
+            except BaseException:
+                for listener in new.values():
+                    listener.close()
+                raise
+            self.ports = ports
+            self.listeners.update(new)
+            for p in self.listeners.keys() - desired:
+                self.listeners.pop(p).close()
+
+    async def control_call(self, r, w):
+        """Local management only. No shell, public control port or key exchange."""
+        try:
+            sock = w.get_extra_info('socket')
+            _, uid, _ = struct.unpack('3i', sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+            if uid != 0:
+                return
+            try:
+                change = json.loads(await wait(r.readline(), 4))
+                if change.get('pair') != self.cfg['pair']:
+                    raise ValueError('Mismatched installation')
+                await self.reconfigure(change['ports'])
+                response = {'ok': True}
+            except Exception as e:
+                response = {'error': str(e)[:200]}
+            w.write((json.dumps(response)+'\n').encode())
+            await w.drain()
+        finally:
+            await drop(w)
+
     async def start(self):
-        kw = dict(ssl=self.ctx, ssl_handshake_timeout=5) if self.server else {}
-        port = self.cfg['link' if self.server else 'entry']
-        self.listener = await a.start_server(self.accept, '0.0.0.0', port, backlog=256, **kw)
+        await self.reconfigure(self.ports)
+        if self.status:
+            path = self.status.parent / CONTROL
+            path.unlink(missing_ok=True)
+            self.control = await a.start_unix_server(self.control_call, str(path))
+            path.chmod(0o600)
         self.workers = [a.create_task(self.report())]
         if not self.server:
             self.workers += [a.create_task(self.reserve()) for _ in range(self.cfg['pool'])]
-        log(f"{self.cfg['role']} ready on TCP {port}")
+        log(f"{self.cfg['role']} ready for {len(self.ports)} user ports")
 
     async def stop(self):
-        self.listener.close()
+        if self.control:
+            self.control.close()
+        for listener in self.listeners.values():
+            listener.close()
         jobs = self.workers + list(self.jobs)
         for t in jobs:
             t.cancel()
         await a.gather(*jobs, return_exceptions=True)
-        await self.listener.wait_closed()
+        for listener in self.listeners.values():
+            await listener.wait_closed()
+
 
 async def run():
     creds = Path(os.environ['CREDENTIALS_DIRECTORY'])
@@ -342,23 +464,39 @@ async def run():
     await stop.wait()
     await relay_service.stop()
 
-async def probe(cfg, creds):
+async def probe(cfg, creds, selected=None):
     pilot = Pilot(cfg, creds)
-    r, w = await pilot.dial()
-    try:
-        w.write(b'T')
-        await w.drain()
-        if await wait(r.readexactly(1), 5) != b'Y':
-            raise ConnectionError('Local Xray port refused the TCP check')
-        log(f'mTLS and backend TCP OK. Link CC entry={pilot.cc} exit={pilot.far_cc}')
-    finally:
-        await drop(w)
+    limit = a.Semaphore(8)
 
-# Management. The remote half runs once over the operator's SSH session.
-def service_text():
+    async def one(port):
+        async with limit:
+            w = None
+            try:
+                r, w = await pilot.dial()
+                w.write(struct.pack('!cH', b'Q', port))
+                await w.drain()
+                if await wait(r.readexactly(1), 5) != b'Y':
+                    raise ConnectionError('port refused or backend unreachable')
+                return None
+            except Exception as exc:
+                return f'{port}: {type(exc).__name__} {exc}'
+            finally:
+                await drop(w)
+    items = selected if selected is not None else cfg['ports']
+    results = await a.gather(*(one(p) for p in items))
+    failed = [r for r in results if r]
+    if failed:
+        raise ConnectionError(f'{len(failed)} port check(s) failed: '+ ', '.join(failed[:10]))
+    log(f'mTLS and {len(items)} backend TCP check(s) OK. Link CC entry={pilot.cc} exit={pilot.far_cc}')
+
+
+# Management runs locally and once over the operator's SSH session.
+def service_text(cfg):
+    # The entry can gain low-numbered listeners later without a service restart.
+    caps = 'CAP_NET_BIND_SERVICE' if cfg['role']=='entry' or cfg['link']<1024 else ''
     return f"""# {MARK}
 [Unit]
-Description=Isolated TCP pilot for one Xray inbound
+Description=TCP Pilot multi-port relay
 Wants=network-online.target
 After=network-online.target
 StartLimitIntervalSec=60
@@ -379,7 +517,7 @@ TimeoutStopSec=10
 RuntimeDirectory={NAME}
 RuntimeDirectoryMode=0700
 UMask=0077
-LimitNOFILE=4096
+LimitNOFILE=8192
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
@@ -390,11 +528,13 @@ ProtectKernelModules=yes
 ProtectControlGroups=yes
 RestrictAddressFamilies=AF_INET AF_UNIX
 RestrictSUIDSGID=yes
-CapabilityBoundingSet=
+CapabilityBoundingSet={caps}
+AmbientCapabilities={caps}
 
 [Install]
 WantedBy=multi-user.target
 """
+
 
 def say(line):
     print(line, file=sys.stderr, flush=True)
@@ -433,27 +573,48 @@ def check_host(address):
     if not any(item.get('local') == address for i in data for item in i.get('addr_info', [])):
         raise RuntimeError(f'This command belongs on {address}, which is not a local IPv4 address')
 
+def check_bind(host, ports):
+    for p in ports:
+        try:
+            with socket.socket() as test:
+                test.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                test.bind((host, p))
+                test.listen(1)
+        except OSError as exc:
+            raise RuntimeError(f'Cannot listen on TCP {p}: {exc}') from exc
+
+
+def check_targets(ports):
+    if not ports:
+        return
+    listing = sp.check_output(['ss','-H','-ltnp'], text=True, timeout=15)
+    seen = set()
+    for row in listing.splitlines():
+        fields = row.split(None, 5)
+        if len(fields) == 6 and 'xray' in fields[5].lower():
+            tail = fields[3].rsplit(':',1)[-1]
+            if tail.isdecimal():
+                seen.add(int(tail))
+    missing = sorted(set(ports) - seen)
+    if missing:
+        raise RuntimeError('No Xray TCP listener on: '+','.join(map(str, missing))+
+                           '. Enable those inbounds in the panel first.')
+
+
 def preflight(cfg):
     remote = cfg['role'] == 'exit'
     check_host(cfg['de'] if remote else cfg['ir'])
+    validated(cfg['ports'], cfg['link'])
     if any(p.exists() or p.is_symlink() for p in (UNIT, BASE)):
-        raise RuntimeError('Existing tcp-pilot files found. Use status or remove before reinstalling.')
+        raise RuntimeError('Existing TCP Pilot found. Use the installed relay to manage it.')
     for tool in ('openssl','systemctl','ss' if remote else 'ssh'):
         if not shutil.which(tool):
             raise RuntimeError(f'Missing command: {tool}')
     if sp.run(['systemctl','cat',NAME], stdout=sp.DEVNULL, stderr=sp.DEVNULL).returncode == 0:
         raise RuntimeError('A service with this name exists, refusing to replace it')
     if remote:
-        p = cfg['backend']
-        listeners = sp.check_output(['ss','-H','-ltnp',f'sport = :{p}'], text=True)
-        if 'xray' not in listeners.lower():
-            raise RuntimeError(f'No Xray TCP listener on {p}. Verify the Sanaei inbound. No port changed.')
-        with socket.create_connection(('127.0.0.1', p), timeout=3):
-            pass
-    with socket.socket() as test:
-        test.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        test.bind(('0.0.0.0',cfg['link' if remote else 'entry']))
-        test.listen(1)
+        check_targets(cfg['ports'])
+    check_bind(cfg['de'] if remote else cfg['ir'], [cfg['link']] if remote else cfg['ports'])
 
 def setup(cfg, source):
     BASE.mkdir(mode=0o700)
@@ -469,7 +630,7 @@ def setup(cfg, source):
 def launch(cfg):
     tls_context(cfg['role']=='exit', BASE)
     with UNIT.open('x') as out:
-        out.write(service_text())
+        out.write(service_text(cfg))
     UNIT.chmod(0o644)
     ctl('daemon-reload')
     ctl('start', NAME)
@@ -493,42 +654,111 @@ def installed():
     if not BASE.exists() and not UNIT.exists():
         return None
     if (BASE / 'owner').read_text() != MARK:
-        raise RuntimeError('Unrecognized pilot directory')
+        raise RuntimeError('Not a TCP Pilot 2 installation. No changes. Use its original relay.py.')
     return json.loads((BASE / 'settings.json').read_text())
 
 def cleanup():
-    if installed() is None:
+    cfg = installed()
+    if cfg is None:
         return
     if UNIT.exists():
-        if UNIT.read_text() != service_text():
+        if UNIT.read_text() != service_text(cfg):
             raise RuntimeError('Pilot service file changed, leaving it untouched')
         ctl('disable','--now', NAME)
         UNIT.unlink()
         ctl('daemon-reload')
-    shutil.rmtree(BASE)
+    for file in ('settings.json', 'self.pem', 'self.key', 'peer.pem', 'relay.py', 'owner'):
+        (BASE / file).unlink(missing_ok=True)
+    try:
+        BASE.rmdir()
+    except OSError:
+        say('Unexpected extra files in the installation directory were preserved.')
 
 def send_record(pipe, obj):
     pipe.write((json.dumps(obj, separators=(',',':')) + '\n').encode())
     pipe.flush()
 
 def consume(pipe):
-    line = pipe.readline(16384)
+    line = pipe.readline(MAX_RECORD)
     if not line:
-        raise ConnectionError('SSH channel closed before setup completed')
+        raise ConnectionError('Management channel closed before confirmation')
     return json.loads(line)
 
+def atomic_settings(cfg):
+    with tempfile.NamedTemporaryFile('w', dir=BASE, delete=False) as f:
+        path = Path(f.name)
+        try:
+            json.dump(cfg, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+            path.replace(BASE/'settings.json')
+        finally:
+            path.unlink(missing_ok=True)
+
+
+def apply_running(cfg):
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(15)
+        s.connect(str(RUN/CONTROL))
+        with s.makefile('rwb') as pipe:
+            send_record(pipe, {'pair':cfg['pair'], 'ports':cfg['ports']})
+            response = consume(pipe)
+        if response.get('ok') is not True:
+            raise RuntimeError('Port update refused: '+response.get('error','unknown error'))
+
+
+def update_ports(old, ports):
+    """Persist first so a concurrent service restart sees the new list."""
+    new = dict(old, ports=validated(ports, old['link']))
+    if UNIT.is_symlink() or UNIT.read_text() != service_text(old):
+        raise RuntimeError('Unexpected unit, no changes')
+    atomic_settings(new)
+    try:
+        apply_running(new)
+    except BaseException:
+        atomic_settings(old)
+        try:
+            apply_running(old)
+        except Exception:
+            say('Original settings restored. Check the local service and use sync.')
+        raise
+    return new
+
+
+def peer_update(old, request):
+    incoming = validated(request['ports'], old['link'])
+    if request['action'] != 'sync' and old['ports'] != request['previous']:
+        raise RuntimeError('Port lists differ. Use list, then sync on the entry.')
+    check_targets(set(incoming) - set(old['ports']))
+    new = update_ports(old, incoming)
+    try:
+        send_record(sys.stdout.buffer, {'ready': incoming})
+        if consume(sys.stdin.buffer).get('commit') != old['pair']:
+            raise RuntimeError('No commit, rolling back')
+    except BaseException:
+        update_ports(new, old['ports'])
+        raise
+    send_record(sys.stdout.buffer, {'ok':True})
+
+
 def receive_source(source):
-    # The only data returned to the entry host is the public certificate.
     cfg = consume(sys.stdin.buffer)
     cfg['role'] = 'exit'
-    if cfg['action']=='remove':
+    if cfg['action'] in ('remove','change','sync'):
         check_host(cfg['de'])
         old = installed()
         if old is not None and (old['role'] != 'exit' or old['pair'] != cfg['pair']):
             raise RuntimeError('The remote installation belongs to a different pair')
-        cleanup()
-        send_record(sys.stdout.buffer, {'removed':True})
+        if cfg['action'] == 'remove':
+            cleanup()
+            send_record(sys.stdout.buffer, {'removed':True})
+        else:
+            if old is None:
+                raise RuntimeError('Exit not installed')
+            peer_update(old,cfg)
         return
+    if cfg['action'] != 'install':
+        raise ValueError('Unknown peer operation')
     preflight(cfg)
     public = cfg.pop('public')
     pem = setup(cfg, source)
@@ -604,15 +834,55 @@ def install(cfg, source):
         else:
             say('The final SSH response was interrupted. Check status and probe before proceeding.')
         raise
-    log(f"READY  {cfg['ir']}:{cfg['entry']} -> {cfg['de']}:{cfg['link']} -> 127.0.0.1:{cfg['backend']}")
-    log(f"Ready TLS sockets: {stats['ready']}. Use a copy of the account with the new entry port.")
-    log("This verifies TCP / mTLS only. Test app playback on the phone.")
+    log(f"READY | {stats['ready']} shared TLS connections available")
+    describe(cfg)
+    log("Use the entry IPv4 and the SAME user port as on Xray. App playback is not tested.")
 
-def number(value):
-    p = int(value)
-    if not 1 <= p <= 65535:
-        raise ValueError('invalid port')
-    return p
+
+def change(cfg, action, requested, source, ssh_port):
+    before = set(cfg['ports'])
+    wanted = set(requested)
+    if action == 'add':
+        if before & wanted:
+            raise ValueError(f'Already present: {sorted(before & wanted)}')
+        after = before | wanted
+    elif action == 'remove-ports':
+        if wanted - before:
+            raise ValueError(f'Not present: {sorted(wanted - before)}')
+        after = before - wanted
+        if not after:
+            raise ValueError('Keep at least one user port. Use remove for full uninstall.')
+    else:
+        after = before
+    ports = validated(sorted(after), cfg['link'])
+    added = sorted(after - before)
+    check_bind(cfg['ir'], added)
+    request = dict(cfg, ports=ports, previous=cfg['ports'], ssh_port=ssh_port,
+                   action='sync' if action=='sync' else 'change')
+    proc = remote(request, source)
+    committed = False
+    new = None
+    try:
+        if consume(proc.stdout).get('ready') != ports:
+            raise RuntimeError('Unexpected remote port list')
+        checks = ports if action=='sync' else added
+        if checks:
+            a.run(probe(dict(cfg,ports=ports), BASE, checks))
+        new = update_ports(cfg, ports)
+        send_record(proc.stdin, {'commit':cfg['pair']})
+        committed = True
+        if not consume(proc.stdout).get('ok'):
+            raise RuntimeError('No acknowledgement')
+    except BaseException:
+        if committed:
+            say('SSH interrupted after commit. Check list and run sync on the entry.')
+        elif new is not None:
+            update_ports(new, cfg['ports'])
+        raise
+    finally:
+        finish(proc)
+    log('Port list applied on both servers.')
+    describe(new)
 
 def ipv4(s):
     address = ipaddress.IPv4Address(s)
@@ -620,73 +890,106 @@ def ipv4(s):
         raise ValueError('Expected a unicast IPv4 address')
     return str(address)
 
+def prompt(value, title, convert):
+    if value is not None:
+        return value
+    if not sys.stdin.isatty():
+        raise ValueError(f'Missing {title}. Provide explicit command line flags.')
+    return convert(input(title+': ').strip())
+
+
 def install_options(args):
-    """Keep the original flags. Ask for missing addresses and port on a terminal."""
-    for key, title, convert in (
-        ('ir', 'Entry IPv4 (this server)', ipv4),
-        ('de', 'Exit IPv4 (Xray server)', ipv4),
-        ('backend', 'Xray user TCP port on exit', number),
-    ):
-        if getattr(args, key) is not None:
-            continue
-        if not sys.stdin.isatty():
-            raise ValueError(f'Provide --{key} for a non-interactive install')
-        setattr(args, key, convert(input(title + ': ').strip()))
-    if args.entry is None:
-        args.entry = args.backend
-    args.ssh_port = args.ssh_port or 22
-    if args.ir == args.de:
-        raise ValueError('Use distinct entry and exit IPv4 addresses')
-    if min(args.entry, args.link) < 1024:
-        raise ValueError('Entry and link ports must be in the range 1024-65535')
-    if args.link in (args.backend, args.ssh_port):
-        raise ValueError('Use a link port different from the Xray and exit SSH ports')
-    return dict(vars(args), role='entry')
+    ir = prompt(args.ir, 'Entry IPv4 (this server)', ipv4)
+    de = prompt(args.de, 'Exit IPv4 (server with Xray)', ipv4)
+    if ir == de:
+        raise ValueError('Entry and exit must be different servers')
+    ports = prompt(args.ports, 'User TCP ports on BOTH servers (e.g. 18001,18002,18003-18005)', ports_from_text)
+    link = args.link
+    if link is None:
+        link = next(p for p in range(24682, 65536) if p not in ports and p != args.ssh_port)
+    if link == args.ssh_port:
+        raise ValueError('Use a different link port from exit SSH')
+    return dict(role='entry', action='install', ir=ir, de=de, ports=validated(ports,link),
+                link=link, ssh_port=args.ssh_port, tester=args.tester,
+                pool=args.pool, enable=args.enable)
+
+
+@contextlib.contextmanager
+def operation_lock():
+    # Serialize both halves, including accidental concurrent installers.
+    path = RUN.parent / (NAME+'.lock')
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError('Another TCP Pilot operation is running') from None
+        yield
+    finally:
+        os.close(fd)
+
 
 def main():
     if sys.argv[1:] == ['run']:
         a.run(run())
         return
     cli = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    cli.add_argument('action', choices=['install','status','remove','remove-local','probe'])
-    cli.add_argument('--ir', type=ipv4, help='Entry IPv4 address')
-    cli.add_argument('--de', type=ipv4, help='Exit IPv4 address')
-    cli.add_argument('--backend', type=number, help='Exit Xray TCP port')
-    cli.add_argument('--entry', type=number, help='Entry TCP port (defaults to backend)')
-    cli.add_argument('--link', type=number, default=24682, help='Inter-server TCP port (default 24682)')
-    cli.add_argument('--ssh-port', type=number)
-    cli.add_argument('--pool', type=int, default=8, choices=range(1,17))
-    cli.add_argument('--tester', type=ipv4, help='Permit this phone source IPv4 only')
-    cli.add_argument('--enable', action='store_true', help='Also start on future boots')
+    actions = cli.add_subparsers(dest='action', required=True)
+    setup_cli = actions.add_parser('install', help='Install a new pair from this entry')
+    setup_cli.add_argument('--ir', type=ipv4, help='Entry IPv4 address')
+    setup_cli.add_argument('--de', type=ipv4, help='Exit IPv4 address')
+    setup_cli.add_argument('--link', type=number, help='Inter-server TCP port (default 24682 if distinct)')
+    setup_cli.add_argument('--pool', type=int, default=8, choices=range(1,17))
+    setup_cli.add_argument('--tester', type=ipv4, help='Accept only this source IPv4 at entry')
+    setup_cli.add_argument('--enable', action='store_true', help='Start on future boots')
+    setup_cli.add_argument('--ssh-port', type=number, default=22)
+    setup_cli.add_argument('--ports', type=ports_from_text, help='TCP ports, e.g. 18001,18002,18005-18010')
+    for action,help_text in [('add','Add ports live'), ('remove-ports','Stop accepting new connections on selected ports'),
+                             ('remove','Uninstall on both hosts'), ('sync','Reconcile exit to entry after interrupted SSH')]:
+        sub = actions.add_parser(action, help=help_text)
+        sub.add_argument('--ssh-port', type=number)
+        if action in ('add','remove-ports'):
+            sub.add_argument('--ports', type=ports_from_text, help='User TCP port list or range')
+    for action in ('status','list','probe','remove-local'):
+        actions.add_parser(action)
     args = cli.parse_args()
-    os.umask(0o077)
     if os.geteuid() != 0:
         raise RuntimeError('Run as root')
+    with operation_lock():
+        management(args)
+
+
+def management(args):
     if args.action=='install':
         cfg = install_options(args)
-        say(f"Entry {args.ir}:{args.entry} -> exit {args.de}:{args.link} -> 127.0.0.1:{args.backend}")
-        say('Restrict the entry port with a firewall or --tester if needed.')
+        describe(cfg)
+        say('Restrict public access with a firewall or --tester if needed.')
         install(cfg, Path(__file__).read_bytes())
         return
     cfg = installed()
     if not cfg:
-        log('No pilot installation here.')
-        return
-    if args.action=='remove-local':
+        raise RuntimeError('No TCP Pilot installation here.')
+    if args.action == 'remove-local':
         cleanup()
         log('Removed this host only.')
-    elif args.action=='status':
+    elif args.action == 'list':
+        describe(cfg)
+    elif args.action == 'status':
+        describe(cfg)
         sp.run(['systemctl','is-active',NAME])
         path = RUN / 'stats.json'
         if path.exists():
             log(path.read_text().strip())
         else:
             sp.run(['journalctl','-u',NAME,'-n','8','--no-pager'])
-    elif cfg['role']!='entry':
+    elif cfg['role'] != 'entry':
         raise RuntimeError('Run on the entry host')
-    elif args.action=='probe':
+    elif args.action == 'probe':
         a.run(probe(cfg, BASE))
-    else:
+    elif args.action in ('add','remove-ports','sync'):
+        ports = [] if args.action=='sync' else prompt(args.ports, 'User TCP ports', ports_from_text)
+        change(cfg,args.action,ports,Path(__file__).read_bytes(),args.ssh_port or cfg['ssh_port'])
+    elif args.action == 'remove':
         cfg.update(action='remove',ssh_port=args.ssh_port or cfg['ssh_port'])
         proc = remote(cfg, Path(__file__).read_bytes())
         try:
@@ -697,11 +1000,13 @@ def main():
         cleanup()
         log('Removed both pilots. Other services unchanged.')
 
+
 if __name__ in ('__main__','__peer__'):
     try:
+        os.umask(0o077)
         if __name__ == '__peer__':
-            os.umask(0o077)
-            receive_source(SOURCE)
+            with operation_lock():
+                receive_source(SOURCE)
         else:
             main()
     except Exception as e:
