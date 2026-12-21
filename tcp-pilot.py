@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""TCP Pilot 2 | Multiple TCP ports over dedicated, mutually authenticated TLS links.
+"""TCP Pilot 2.1 | Multiple TCP ports over dedicated, mutually authenticated TLS links.
 
 Run install on the entry host. Supply addresses and --ports or answer the
 prompts. Use a list like 18001,18002,18003,20000-20004. Each user TCP
 port has the same number on both hosts. There is no port translation.
 
-Use list, add, remove-ports, status, probe or remove on the entry host.
+Use list, add, remove-ports, status, probe, capacity, upgrade or remove on the entry host.
 Only the inter-server link has added TLS. See README.md for requirements.
 """
 
@@ -14,6 +14,7 @@ import asyncio as a
 import collections
 import contextlib
 import fcntl
+import hashlib
 import ipaddress
 import json
 import math
@@ -41,7 +42,9 @@ MAX_PORTS = 512
 MAX_RECORD = 65536
 CONTROL = 'control.sock'
 DNS = 'relay.tcp-pilot.internal'
-CHUNK, MAX_ACTIVE = 32768, 160
+CHUNK = 32768
+VERSION = '2.1'
+ORIGINAL_V2 = '9d255fa713899ea3ed1ad824c1c1bb9559877a2d0351fd08d7244f6d538c7209'
 clock = time.monotonic
 wait = a.wait_for
 
@@ -53,6 +56,28 @@ def number(value):
     if not s.isdecimal() or not 1 <= int(s) <= 65535:
         raise ValueError(f'Invalid TCP port: {s!r} (expected 1..65535)')
     return int(s)
+
+
+def capacity(value):
+    n = number(value)
+    if not 160 <= n <= 2048:
+        raise ValueError('Choose a total limit between 160 and 2048')
+    return n
+
+
+def suggested_limit():
+    """Conservative starting tiers, not a prediction of per-flow memory use."""
+    for line in Path('/proc/meminfo').read_text().splitlines():
+        if line.startswith('MemAvailable:'):
+            mib = int(line.split()[1]) // 1024
+            return 1024 if mib >= 1024 else 512 if mib >= 512 else 256 if mib >= 256 else 160
+    return 160
+
+
+def select_limit(request):
+    if request.get('max_active') is not None:
+        return capacity(request['max_active'])
+    return min(capacity(request['suggested']), suggested_limit())
 
 
 def ports_from_text(text):
@@ -91,6 +116,8 @@ def validated(ports, link):
 def describe(cfg):
     log(f"Link {cfg['ir']} -> {cfg['de']}:{cfg['link']} | shared pool {cfg['pool']}")
     log("User ports (same on both hosts): "+','.join(map(str, cfg['ports'])))
+    if cfg.get('max_active') is not None:
+        log(f"Total entry session limit: {cfg['max_active']}")
 
 def tls_context(server, folder):
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER if server else ssl.PROTOCOL_TLS_CLIENT)
@@ -195,6 +222,9 @@ class Pilot:
         self.stats = collections.Counter()
         self.samples = collections.deque(maxlen=200)
         self.active = 0
+        self.peak = 0
+        self.max_active = capacity(cfg.get('max_active', 160))
+        self.stats['busy'] = 0
         self.cc, self.far_cc = '-', '-'
         self.errtime = {}
         self.since = clock()
@@ -352,13 +382,14 @@ class Pilot:
             await drop(pw)
 
     async def accept(self, r, w):
-        if self.active >= MAX_ACTIVE + (32 if self.server else 0):
+        if self.active >= self.max_active + (32 if self.server else 0):
             self.stats['busy'] += 1
             w.transport.abort()
             return
         task = a.current_task()
         self.jobs.add(task)
         self.active += 1
+        self.peak = max(self.peak, self.active)
         try:
             await (self.exit_conn if self.server else self.entry_conn)(r, w)
         except Exception as exc:
@@ -372,7 +403,8 @@ class Pilot:
         times = sorted(self.samples)
         def pct(q):
             return times[math.ceil(q * len(times)) - 1] if times else None
-        return dict(role=self.cfg['role'], uptime_s=int(clock()-self.since),
+        return dict(role=self.cfg['role'], version=VERSION, uptime_s=int(clock()-self.since),
+                    max_active=self.max_active, peak_sockets=self.peak,
                     port_count=len(self.ports), ready=len(self.pool), open_sockets=self.active, local_link_cc=self.cc,
                     peer_link_cc=self.far_cc, reply_samples=len(times),
                     first_reply_p50_ms=pct(.5), first_reply_p95_ms=pct(.95), **self.stats)
@@ -419,8 +451,10 @@ class Pilot:
                 change = json.loads(await wait(r.readline(), 4))
                 if change.get('pair') != self.cfg['pair']:
                     raise ValueError('Mismatched installation')
+                n = capacity(change.get('max_active', self.max_active))
                 await self.reconfigure(change['ports'])
-                response = {'ok': True}
+                self.max_active = n
+                response = {'ok': True, 'max_active': n}
             except Exception as e:
                 response = {'error': str(e)[:200]}
             w.write((json.dumps(response)+'\n').encode())
@@ -438,7 +472,7 @@ class Pilot:
         self.workers = [a.create_task(self.report())]
         if not self.server:
             self.workers += [a.create_task(self.reserve()) for _ in range(self.cfg['pool'])]
-        log(f"{self.cfg['role']} ready for {len(self.ports)} user ports")
+        log(f"{self.cfg['role']} ready for {len(self.ports)} user ports, user session limit {self.max_active}")
 
     async def stop(self):
         if self.control:
@@ -634,19 +668,25 @@ def launch(cfg):
     UNIT.chmod(0o644)
     ctl('daemon-reload')
     ctl('start', NAME)
+    stats = wait_ready(cfg)
+    if cfg['enable']:
+        ctl('enable',NAME)
+    return stats
+
+
+def wait_ready(cfg):
     for _ in range(40):
         try:
             stats = json.loads((RUN / 'stats.json').read_text())
-            if stats['role'] == cfg['role'] and (cfg['role']=='exit' or stats['ready'] > 0):
-                break
+            if (stats.get('version') == VERSION and stats.get('max_active') == cfg['max_active']
+                    and stats['role'] == cfg['role']
+                    and (cfg['role']=='exit' or stats.get('connected',0) > 0)):
+                return stats
         except (FileNotFoundError, json.JSONDecodeError):
             pass
         time.sleep(.4)
     else:
         raise RuntimeError('Service not ready. Inspect journalctl -u tcp-pilot -n 10 --no-pager')
-    if cfg['enable']:
-        ctl('enable',NAME)
-    return stats
 
 def installed():
     if BASE.is_symlink() or UNIT.is_symlink():
@@ -667,7 +707,7 @@ def cleanup():
         ctl('disable','--now', NAME)
         UNIT.unlink()
         ctl('daemon-reload')
-    for file in ('settings.json', 'self.pem', 'self.key', 'peer.pem', 'relay.py', 'owner'):
+    for file in ('settings.json', 'self.pem', 'self.key', 'peer.pem', 'relay.py', 'owner','relay-v2.0.py.bak'):
         (BASE / file).unlink(missing_ok=True)
     try:
         BASE.rmdir()
@@ -701,9 +741,9 @@ def apply_running(cfg):
         s.settimeout(15)
         s.connect(str(RUN/CONTROL))
         with s.makefile('rwb') as pipe:
-            send_record(pipe, {'pair':cfg['pair'], 'ports':cfg['ports']})
+            send_record(pipe, {'pair':cfg['pair'], 'ports':cfg['ports'], 'max_active':cfg['max_active']})
             response = consume(pipe)
-        if response.get('ok') is not True:
+        if response.get('ok') is not True or response.get('max_active') != cfg['max_active']:
             raise RuntimeError('Port update refused: '+response.get('error','unknown error'))
 
 
@@ -725,6 +765,106 @@ def update_ports(old, ports):
     return new
 
 
+def check_upgrade(old, source, action):
+    if (UNIT.is_symlink() or UNIT.read_text() != service_text(old)
+            or (BASE/'relay.py').is_symlink()):
+        raise RuntimeError('Unexpected installation or service file. No change.')
+    previous = (BASE/'relay.py').read_bytes()
+    if previous != source:
+        if action != 'upgrade' or hashlib.sha256(previous).hexdigest() != ORIGINAL_V2:
+            raise RuntimeError('Expected the original TCP Pilot 2.0 or this exact release.')
+        backup = BASE/'relay-v2.0.py.bak'
+        if backup.is_symlink() or (backup.exists() and backup.read_bytes() != previous):
+            raise RuntimeError('Unexpected backup file. No change.')
+    elif 'max_active' not in old:
+        raise RuntimeError('Incomplete settings, check the installed version.')
+    return previous
+
+
+def atomic_code(target, data):
+    with tempfile.NamedTemporaryFile('wb', dir=BASE, delete=False) as temp:
+        path = Path(temp.name)
+        try:
+            temp.write(data)
+            temp.flush()
+            os.fsync(temp.fileno())
+            path.replace(target)
+        finally:
+            path.unlink(missing_ok=True)
+
+
+@contextlib.contextmanager
+def stage_limit(old, n, source, action):
+    previous = check_upgrade(old, source, action)
+    new = dict(old, max_active=capacity(n))
+    if previous == source and old == new:
+        yield new
+        return
+    replace = previous != source
+    if replace:
+        atomic_code(BASE/'relay-v2.0.py.bak', previous)
+    try:
+        if replace:
+            atomic_code(BASE/'relay.py', source)
+        atomic_settings(new)
+        if replace:
+            ctl('restart', NAME)
+            wait_ready(new)
+        else:
+            apply_running(new)
+        yield new
+    except BaseException:
+        say('Restoring previous local version and settings.')
+        if replace:
+            atomic_code(BASE/'relay.py', previous)
+        atomic_settings(old)
+        if replace:
+            ctl('restart', NAME)
+        else:
+            apply_running(old)
+        raise
+
+
+def peer_limit(old, request, source):
+    if old is None or any(request[k] != old[k] for k in ('ir','de','link','ports','pool','pair')):
+        raise RuntimeError('Different server pair, link or port list.')
+    n = select_limit(request)
+    with stage_limit(old, n, source, request['action']):
+        send_record(sys.stdout.buffer, {'limit': n})
+        if consume(sys.stdin.buffer).get('commit') != old['pair']:
+            raise RuntimeError('No entry confirmation')
+    send_record(sys.stdout.buffer, {'ok': True})
+
+
+def set_limit(cfg, args, source):
+    check_upgrade(cfg, source, args.action)
+    requested = args.max_active
+    if requested is None and 'max_active' in cfg:
+        requested = cfg['max_active']
+    request = dict(cfg, action=args.action, max_active=requested, suggested=suggested_limit(),
+                   ssh_port=args.ssh_port or cfg['ssh_port'])
+    if args.action == 'upgrade':
+        say('Upgrading 2.0 restarts TCP Pilot on both hosts. Current sessions will reconnect via their clients.')
+    proc = remote(request, source)
+    try:
+        n = capacity(consume(proc.stdout)['limit'])
+        if requested is not None and n != requested:
+            raise RuntimeError('Unexpected session limit from exit')
+        with stage_limit(cfg, n, source, args.action) as new:
+            send_record(proc.stdin, {'commit': cfg['pair']})
+        if consume(proc.stdout).get('ok') is not True:
+            raise RuntimeError('No final confirmation from exit')
+    finally:
+        finish(proc)
+    log(f"TCP Pilot {VERSION} | both hosts updated | max_active={n}")
+    describe(new)
+    if n == 160 and requested is None:
+        say('Low available memory on at least one host. Review free -h before raising the limit.')
+    if args.action == 'upgrade':
+        a.run(probe(new, BASE))
+    log('Run status after real traffic. Watch busy, open_sockets and peak_sockets.')
+
+
 def peer_update(old, request):
     incoming = validated(request['ports'], old['link'])
     if request['action'] != 'sync' and old['ports'] != request['previous']:
@@ -744,12 +884,14 @@ def peer_update(old, request):
 def receive_source(source):
     cfg = consume(sys.stdin.buffer)
     cfg['role'] = 'exit'
-    if cfg['action'] in ('remove','change','sync'):
+    if cfg['action'] in ('remove','change','sync','upgrade','capacity'):
         check_host(cfg['de'])
         old = installed()
         if old is not None and (old['role'] != 'exit' or old['pair'] != cfg['pair']):
             raise RuntimeError('The remote installation belongs to a different pair')
-        if cfg['action'] == 'remove':
+        if cfg['action'] in ('upgrade','capacity'):
+            peer_limit(old, cfg, source)
+        elif cfg['action'] == 'remove':
             cleanup()
             send_record(sys.stdout.buffer, {'removed':True})
         else:
@@ -760,12 +902,14 @@ def receive_source(source):
     if cfg['action'] != 'install':
         raise ValueError('Unknown peer operation')
     preflight(cfg)
+    cfg['max_active'] = select_limit(cfg)
+    cfg.pop('suggested', None)
     public = cfg.pop('public')
     pem = setup(cfg, source)
     try:
         trust(BASE, public)
         launch(cfg)
-        send_record(sys.stdout.buffer, {'public': pem})
+        send_record(sys.stdout.buffer, {'public': pem, 'limit': cfg['max_active']})
         if consume(sys.stdin.buffer).get('commit') != cfg['pair']:
             raise RuntimeError('No commit, rolling back')
     except BaseException:
@@ -813,9 +957,12 @@ def install(cfg, source):
     committed = False
     try:
         say(f"SSH to {cfg['de']}. Verify any new host fingerprint before accepting it.")
-        proc = remote(dict(cfg, public=public), source)
+        proc = remote(dict(cfg, public=public, suggested=suggested_limit()), source)
         try:
-            trust(BASE, consume(proc.stdout)['public'])
+            ack = consume(proc.stdout)
+            trust(BASE, ack['public'])
+            cfg['max_active'] = capacity(ack['limit'])
+            atomic_settings(cfg)
             try:
                 a.run(probe(cfg, BASE))
             except Exception:
@@ -911,7 +1058,7 @@ def install_options(args):
         raise ValueError('Use a different link port from exit SSH')
     return dict(role='entry', action='install', ir=ir, de=de, ports=validated(ports,link),
                 link=link, ssh_port=args.ssh_port, tester=args.tester,
-                pool=args.pool, enable=args.enable)
+                pool=args.pool, enable=args.enable, max_active=getattr(args,'max_active',None))
 
 
 @contextlib.contextmanager
@@ -944,6 +1091,11 @@ def main():
     setup_cli.add_argument('--enable', action='store_true', help='Start on future boots')
     setup_cli.add_argument('--ssh-port', type=number, default=22)
     setup_cli.add_argument('--ports', type=ports_from_text, help='TCP ports, e.g. 18001,18002,18005-18010')
+    setup_cli.add_argument('--max-active', type=capacity, help='Total concurrent user connections (160..2048, default automatic)')
+    for action, desc in [('upgrade','Update an original 2.0 pair in place'), ('capacity','Change total connection limit live')]:
+        sub = actions.add_parser(action, help=desc)
+        sub.add_argument('--max-active', type=capacity, required=action=='capacity')
+        sub.add_argument('--ssh-port', type=number)
     for action,help_text in [('add','Add ports live'), ('remove-ports','Stop accepting new connections on selected ports'),
                              ('remove','Uninstall on both hosts'), ('sync','Reconcile exit to entry after interrupted SSH')]:
         sub = actions.add_parser(action, help=help_text)
@@ -984,6 +1136,8 @@ def management(args):
             sp.run(['journalctl','-u',NAME,'-n','8','--no-pager'])
     elif cfg['role'] != 'entry':
         raise RuntimeError('Run on the entry host')
+    elif args.action in ('upgrade','capacity'):
+        set_limit(cfg, args, Path(__file__).read_bytes())
     elif args.action == 'probe':
         a.run(probe(cfg, BASE))
     elif args.action in ('add','remove-ports','sync'):
