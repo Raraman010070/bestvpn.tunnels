@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*.pem
+*.key
+*.crt
+*.csr
+*.p12
+*.log
+*.env
+.env.*
+settings.json
+stats.json
+credentials/
+*.bak
+*.zip
