@@ -1,0 +1,307 @@
+#!/usr/bin/python3 -I
+# bestvpn.tunnels | managed entry menu
+"""Small, offline-capable menu for a TCP Pilot entry host."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess as sp
+import sys
+import time
+
+NAME = 'bestvpn.tunnels'
+HASH = 'cf330458ba348f05ad334bfb8bc0d30d3985556ff7e5d3dfbfd6369bb28df4e5'
+PILOT = Path('/etc/tcp-pilot/relay.py')
+PYTHON = '/usr/bin/python3'
+ACTIONS = ('start', 'stop', 'restart')
+NUMBERS = str.maketrans('۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', '01234567890123456789')
+
+
+def digest(path):
+    if path.is_symlink() or not path.is_file():
+        raise RuntimeError(f'Unexpected file: {path}')
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def engine(path):
+    if digest(path) != HASH:
+        raise RuntimeError('Unexpected TCP Pilot revision. No service changes.')
+    return runpy.run_path(str(path))
+
+
+def check_pair(p, request, role):
+    cfg = p['installed']()
+    if not cfg or cfg.get('role') != role or any(
+            cfg.get(key) != request[key] for key in ('ir', 'de', 'pair', 'link')):
+        raise RuntimeError('Wrong TCP Pilot pair or role. No action taken here.')
+    if digest(PILOT) != HASH or p['UNIT'].read_text() != p['service_text'](cfg):
+        raise RuntimeError('Unrecognized service or relay. No changes.')
+    return cfg
+
+
+def switch(p, cfg, action):
+    if action not in ACTIONS:
+        raise ValueError('Unknown service action')
+    p['ctl'](action, p['NAME'])
+    if action == 'stop':
+        state = sp.check_output(['systemctl', 'show', '-p', 'ActiveState', '--value', p['NAME']],
+                                text=True, timeout=10).strip()
+        if state != 'inactive':
+            raise RuntimeError('Service state: ' + state)
+    else:
+        p['wait_ready'](cfg)
+
+
+def peer():
+    """Only runs over the existing SSH management channel, never on a TCP listener."""
+    p = engine(PILOT)
+    request = p['consume'](sys.stdin.buffer)
+    with p['operation_lock']():
+        cfg = check_pair(p, request, 'exit')
+        switch(p, cfg, request['service_action'])
+        p['send_record'](sys.stdout.buffer, {'ok': True})
+
+
+def switch_pair(p, cfg, action):
+    with p['operation_lock']():
+        current = check_pair(p, cfg, 'entry')
+        request = {key: current[key] for key in ('ir', 'de', 'link', 'pair', 'ssh_port')}
+        request['service_action'] = action
+        proc = p['remote'](request, Path(__file__).read_bytes())
+        try:
+            result = p['consume'](proc.stdout)
+        finally:
+            code = p['finish'](proc)
+        if code or result.get('ok') is not True:
+            raise RuntimeError('No exit confirmation. Check both services.')
+        print('Exit OK:', action, flush=True)
+        switch(p, current, action)
+        print('Entry OK:', action, flush=True)
+
+
+def ask(text):
+    return input(text + ' > ').strip().translate(NUMBERS)
+
+
+def yes(text):
+    return ask(text + ' [y/N]').lower() in ('y', 'yes', 'بله')
+
+
+def option(n, label, fa):
+    print(f'  {n:>2}) {label:<25} {fa}')
+
+
+def heading(text):
+    print('\n' + '=' * 54)
+    print('  ' + NAME + '    /    ' + text)
+    print('=' * 54)
+
+
+def pretty(ports):
+    return ','.join(str(n) for n in sorted(ports))
+
+
+def run_cli(file, *args):
+    if digest(file) != HASH:
+        raise RuntimeError('Unknown relay revision.')
+    rc = sp.run([PYTHON, '-I', str(file), *args]).returncode
+    if rc:
+        print(f'Command failed ({rc}). Check the message above.')
+    return rc == 0
+
+
+def setup(p, bundle):
+    print('Enable the matching TCP ports in Xray first. Enter to cancel an empty required field.')
+    args = ['install', '--enable']
+    for flag, text, convert in [
+        ('--ir', 'Entry IPv4 / آی‌پی ایران', p['ipv4']),
+        ('--de', 'Exit IPv4 / آی‌پی خارج', p['ipv4']),
+        ('--ports', 'Same ports on both hosts / پورت‌ها  (20001,20003-20006)', p['ports_from_text']),
+    ]:
+        answer = ask(text)
+        if not answer:
+            return
+        val = convert(answer)
+        args += [flag, pretty(val) if isinstance(val, list) else str(val)]
+    print('Defaults: SSH 22 | link auto from 24682 | pool 8 | capacity auto')
+    if yes('Customize defaults? / تغییر تنظیمات پیش‌فرض'):
+        for flag, prompt, convert in [
+            ('--ssh-port', 'Exit SSH port [22]', p['number']),
+            ('--link', 'Inter-server TCP port [auto]', p['number']),
+            ('--pool', 'Ready connections 1-16 [8]', p['number']),
+            ('--max-active', 'Session limit 160-2048 [auto]', p['capacity']),
+            ('--tester', 'Restrict entry to one IPv4 [all]', p['ipv4']),
+        ]:
+            value = ask(prompt)
+            if value:
+                args += [flag, str(convert(value))]
+    print('TCP Pilot 2.1', ' '.join(args))
+    if yes('Install on both hosts? / نصب روی هر دو سرور'):
+        run_cli(bundle, *args)
+
+
+def edit(p, cfg, add):
+    current = set(cfg['ports'])
+    print('Current:', pretty(current))
+    text = ask(('Add' if add else 'Remove') + ' TCP ports (20001,21000-21004) [Enter = cancel]')
+    if not text:
+        return
+    selected = set(p['ports_from_text'](text))
+    wrong = selected & current if add else selected - current
+    if wrong:
+        raise ValueError(('Already active: ' if add else 'Not configured: ') + pretty(wrong))
+    after = current | selected if add else current - selected
+    if not after:
+        raise ValueError('Keep one port, or use the separate uninstall action.')
+    p['validated'](sorted(after), cfg['link'])
+    print('New list on both hosts:', pretty(after))
+    if yes('Apply? / تأیید تغییر پورت‌ها'):
+        run_cli(PILOT, 'add' if add else 'remove-ports', '--ports', pretty(selected))
+
+
+def summary(p, cfg):
+    result = sp.run(['systemctl', 'is-active', 'tcp-pilot'], capture_output=True,
+                    text=True, timeout=10)
+    state = result.stdout.strip() or 'unknown'
+    print(f"  Entry {cfg['ir']}    Exit {cfg['de']}    {state}")
+    print('  Ports:', pretty(cfg['ports']))
+    print(f"  Link {cfg['link']}    Limit {cfg.get('max_active',160)}    Pool {cfg['pool']}")
+    if state == 'active':
+        stats = p['RUN'] / 'stats.json'
+        try:
+            if time.time() - stats.stat().st_mtime < 15:
+                s = json.loads(stats.read_text())
+                print('  Open {}    Peak {}    Ready {}    Busy {}'.format(
+                    s.get('open_sockets', '-'), s.get('peak_sockets','-'), s.get('ready','-'), s.get('busy',0)))
+        except (OSError, ValueError):
+            pass
+    print('-' * 54)
+
+
+def manage(p, cfg):
+    summary(p, cfg)
+    for row in [
+        (1, 'Status & ports', 'وضعیت و پورت‌ها'),
+        (2, 'Add ports', 'افزودن پورت'),
+        (3, 'Remove ports', 'حذف پورت'),
+        (4, 'Restart both', 'ری‌استارت هر دو سمت'),
+        (5, 'Check link & Xray', 'تست ارتباط و پورت‌ها'),
+        (6, 'Set session limit', 'تغییر سقف اتصال'),
+        (7, 'Recent entry logs', 'لاگ‌های ایران'),
+        (8, 'Start both', 'شروع هر دو سمت'),
+        (9, 'Stop both', 'توقف هر دو سمت'),
+        (10, 'Sync ports', 'همسان‌سازی پورت‌ها'),
+        (11, 'Uninstall TCP Pilot', 'حذف کامل تونل'),
+        (0, 'Back', 'بازگشت')]:
+        option(*row)
+    key = ask('Choice')
+    if key == '0':
+        return False
+    if key == '1':
+        run_cli(PILOT, 'status')
+    elif key in ('2','3'):
+        edit(p, cfg, key == '2')
+    elif key in ('4','8','9'):
+        action = {'4':'restart','8':'start','9':'stop'}[key]
+        if action != 'start':
+            print('Open sessions will disconnect. / ارتباط‌های باز قطع می‌شوند')
+        if yes(action.upper() + ' TCP Pilot on BOTH hosts?'):
+            switch_pair(p, cfg, action)
+            if action != 'stop':
+                run_cli(PILOT, 'probe')
+    elif key == '5':
+        run_cli(PILOT, 'probe')
+    elif key == '6':
+        n = ask('Session limit 160-2048 [Enter = cancel]')
+        if n and yes('Set total limit to ' + str(p['capacity'](n)) + '?'):
+            run_cli(PILOT, 'capacity', '--max-active', n)
+    elif key == '7':
+        sp.run(['journalctl','-u','tcp-pilot','-n','25','--no-pager','-o','cat'],timeout=15,check=True)
+    elif key == '10':
+        if yes('Replace exit port list with entry list? / فهرست ایران روی خارج اعمال شود؟'):
+            run_cli(PILOT, 'sync')
+    elif key == '11':
+        print('Disconnect all sessions and delete TCP Pilot, its keys and settings on BOTH hosts.')
+        print('سرویس و کلیدهای تونل هر دو سمت پاک می‌شوند. منو و سنایی باقی می‌مانند.')
+        if ask('Type REMOVE to confirm') == 'REMOVE':
+            run_cli(PILOT, 'remove')
+        else:
+            print('Cancelled.')
+    else:
+        print('Unknown choice.')
+    return True
+
+
+def pilot_menu():
+    bundle = Path(__file__).resolve().parent.parent/'lib'/NAME/(HASH+'.py')
+    p = engine(bundle)
+    while True:
+        heading('TCP Pilot')
+        cfg = p['installed']()
+        if cfg and cfg['role'] != 'entry':
+            print('Run the menu on the entry host. / منو را روی سرور ایران اجرا کن.')
+            return
+        try:
+            if not cfg:
+                print('  Not installed / نصب نشده')
+                option(1, 'Install TCP Pilot 2.1', 'نصب تونل')
+                option(0, 'Back', 'بازگشت')
+                if ask('Choice') != '1':
+                    return
+                setup(p, bundle)
+            elif digest(PILOT) == p['ORIGINAL_V2']:
+                summary(p, cfg)
+                option(1, 'Upgrade 2.0 to 2.1', 'ارتقا به نسخه ۲٫۱')
+                option(0, 'Back', 'بازگشت')
+                if ask('Choice') != '1':
+                    return
+                if yes('Upgrade and restart both? Active connections will close.'):
+                    run_cli(bundle, 'upgrade')
+            elif digest(PILOT) != HASH:
+                print('Unsupported or modified relay. Existing installation left unchanged.')
+                return
+            elif not manage(p, cfg):
+                return
+        except (ValueError, RuntimeError, OSError, sp.SubprocessError) as exc:
+            print('Error:', exc)
+        ask('Enter / ادامه')
+
+
+# New tunnel types receive separate handlers and stable menu numbers here.
+TUNNELS = {1: ('TCP Pilot', 'مدیریت و نصب', pilot_menu)}
+
+
+def main():
+    if os.geteuid() != 0:
+        raise RuntimeError('Run as root on the entry host.')
+    while True:
+        heading('Tunnels')
+        for n,(name,fa,_) in TUNNELS.items():
+            option(n,name,fa)
+        option(0,'Exit','خروج')
+        selected = ask('Choice')
+        if selected == '0':
+            return
+        if not selected.isdecimal() or int(selected) not in TUNNELS:
+            print('Unknown choice.')
+            continue
+        try:
+            TUNNELS[int(selected)][2]()
+        except (ValueError, RuntimeError, OSError, sp.SubprocessError) as exc:
+            print('Error:', exc)
+
+
+if __name__ in ('__main__','__peer__'):
+    os.umask(0o077)
+    try:
+        if __name__ == '__peer__':
+            peer()
+        else:
+            main()
+    except (KeyboardInterrupt, EOFError):
+        print()
+        sys.exit(130)
+    except Exception as exc:
+        print('Error:', exc, file=sys.stderr)
+        sys.exit(1)
