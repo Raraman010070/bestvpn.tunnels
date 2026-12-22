@@ -1,6 +1,6 @@
 #!/usr/bin/python3 -I
 # bestvpn.tunnels | managed entry menu
-"""Small, offline-capable menu for a TCP Pilot entry host."""
+"""Manage TCP Pilot and TLSWrapper on a Linux entry host."""
 import hashlib
 import json
 import os
@@ -11,7 +11,8 @@ import sys
 import time
 
 NAME = 'bestvpn.tunnels'
-HASH = 'cf330458ba348f05ad334bfb8bc0d30d3985556ff7e5d3dfbfd6369bb28df4e5'
+HASH = '86f17ff28777978d57b8054808254f9fa21938dc8de815d888b70cecce88af18'
+TW_HASH = '6533e5a013116f629ae9cb8a514fe7bd210e90fed6333ad8d860615c0263d92b'
 PILOT = Path('/etc/tcp-pilot/relay.py')
 PYTHON = '/usr/bin/python3'
 ACTIONS = ('start', 'stop', 'restart')
@@ -88,14 +89,25 @@ def yes(text):
     return ask(text + ' [y/N]').lower() in ('y', 'yes', 'بله')
 
 
-def option(n, label, fa):
-    print(f'  {n:>2}) {label:<25} {fa}')
+def library():
+    return Path(__file__).resolve().parent.parent/'lib'/NAME
+
+
+def paint(text,code):
+    if sys.stdout.isatty() and 'NO_COLOR' not in os.environ and os.getenv('TERM')!='dumb':
+        return f'\033[1;{code}m{text}\033[0m'
+    return text
+
+
+def option(n, label, fa, color=96):
+    print(paint(f'   {n:>2}  {label:<25} ',color)+fa)
 
 
 def heading(text):
-    print('\n' + '=' * 54)
-    print('  ' + NAME + '    /    ' + text)
-    print('=' * 54)
+    tone=91 if text.startswith('TCP Pilot') else 92 if text.startswith('TLSWrapper') else 96
+    print('\n'+paint('  ╭'+'─'*52+'╮',tone))
+    print(paint('  │  '+f'{NAME:<19}  {text:<29}'+'│',tone))
+    print(paint('  ╰'+'─'*52+'╯',tone))
 
 
 def pretty(ports):
@@ -130,13 +142,13 @@ def setup(p, bundle):
             ('--ssh-port', 'Exit SSH port [22]', p['number']),
             ('--link', 'Inter-server TCP port [auto]', p['number']),
             ('--pool', 'Ready connections 1-16 [8]', p['number']),
-            ('--max-active', 'Session limit 160-2048 [auto]', p['capacity']),
+            ('--max-active', 'Session limit 160-4096 [auto]', p['capacity']),
             ('--tester', 'Restrict entry to one IPv4 [all]', p['ipv4']),
         ]:
             value = ask(prompt)
             if value:
                 args += [flag, str(convert(value))]
-    print('TCP Pilot 2.1', ' '.join(args))
+    print('TCP Pilot 2.2', ' '.join(args))
     if yes('Install on both hosts? / نصب روی هر دو سرور'):
         run_cli(bundle, *args)
 
@@ -172,6 +184,8 @@ def summary(p, cfg):
         try:
             if time.time() - stats.stat().st_mtime < 15:
                 s = json.loads(stats.read_text())
+                print('  Mode',s.get('mode','single'),'    Workers',len(s.get('workers',[])) or 1,
+                      '   First reply p95 (ms)',s.get('first_reply_p95_ms','-'))
                 print('  Open {}    Peak {}    Ready {}    Busy {}'.format(
                     s.get('open_sockets', '-'), s.get('peak_sockets','-'), s.get('ready','-'), s.get('busy',0)))
         except (OSError, ValueError):
@@ -213,7 +227,7 @@ def manage(p, cfg):
     elif key == '5':
         run_cli(PILOT, 'probe')
     elif key == '6':
-        n = ask('Session limit 160-2048 [Enter = cancel]')
+        n = ask('Session limit 160-4096 [Enter = cancel]')
         if n and yes('Set total limit to ' + str(p['capacity'](n)) + '?'):
             run_cli(PILOT, 'capacity', '--max-active', n)
     elif key == '7':
@@ -234,10 +248,10 @@ def manage(p, cfg):
 
 
 def pilot_menu():
-    bundle = Path(__file__).resolve().parent.parent/'lib'/NAME/(HASH+'.py')
+    bundle = library()/(HASH+'.py')
     p = engine(bundle)
     while True:
-        heading('TCP Pilot')
+        heading('TCP Pilot 2.2  /  TCP')
         cfg = p['installed']()
         if cfg and cfg['role'] != 'entry':
             print('Run the menu on the entry host. / منو را روی سرور ایران اجرا کن.')
@@ -245,17 +259,19 @@ def pilot_menu():
         try:
             if not cfg:
                 print('  Not installed / نصب نشده')
-                option(1, 'Install TCP Pilot 2.1', 'نصب تونل')
+                option(1, 'Install TCP Pilot 2.2', 'نصب تونل')
                 option(0, 'Back', 'بازگشت')
                 if ask('Choice') != '1':
                     return
                 setup(p, bundle)
-            elif digest(PILOT) == p['ORIGINAL_V2']:
+            elif digest(PILOT) in (p['ORIGINAL_V2'],p['ORIGINAL_21']):
                 summary(p, cfg)
-                option(1, 'Upgrade 2.0 to 2.1', 'ارتقا به نسخه ۲٫۱')
+                option(1, 'Upgrade to 2.2', 'ارتقا به نسخه ۲٫۲')
                 option(0, 'Back', 'بازگشت')
                 if ask('Choice') != '1':
                     return
+                print('ارتقا اتصال‌های باز را قطع می‌کند و پورت‌ها و کلیدها حفظ می‌شوند.')
+                print('Auto capacity keeps at least the previous limit. Recognized worker add-on is migrated.')
                 if yes('Upgrade and restart both? Active connections will close.'):
                     run_cli(bundle, 'upgrade')
             elif digest(PILOT) != HASH:
@@ -268,17 +284,112 @@ def pilot_menu():
         ask('Enter / ادامه')
 
 
-# New tunnel types receive separate handlers and stable menu numbers here.
-TUNNELS = {1: ('TCP Pilot', 'مدیریت و نصب', pilot_menu)}
+def tw_setup(t,existing):
+    if existing:
+        ir,de,_,_,ssh = next(iter(existing.values()))
+    else:
+        ir = ask('Entry IPv4 / آی‌پی ایران')
+        if not ir:
+            return
+        de = ask('Exit IPv4 / آی‌پی خارج')
+        if not de:
+            return
+        ir,de = t['ipv4'](ir),t['ipv4'](de)
+        ssh = t['number'](ask('Exit SSH port / پورت SSH خارج [22]') or 22)
+    print('Enable these Xray TCP ports first. Both user port numbers stay identical.')
+    text = ask('User ports / پورت‌های کاربران  (20001,20003-20006)')
+    if not text:
+        return
+    ports=t['ports_from_text'](text)
+    first=t['number'](ask('First inter-server port / شروع پورت‌های بین دو سرور [24684]') or 24684)
+    records=t['plan'](ir,de,ports,first,ssh,existing)
+    print('  Entry',ir,'    Exit',de,'    SSH',ssh)
+    print('  User port   Link TCP    Xray TCP')
+    for _,_,port,link,_ in records:
+        print(f'  {port:<12}{link:<12}{port}')
+    print('Allow user ports at entry. Allow exit link ports from the entry IP. Firewall unchanged.')
+    print('هر پورت جداگانه تست و نصب می‌شود. شروع خودکار فعال می‌شود.')
+    if yes('Install on both hosts? / نصب روی هر دو سرور'):
+        t['execute']('install',records)
+
+
+def tw_menu():
+    path=library()/(TW_HASH+'.py')
+    if digest(path)!=TW_HASH:
+        raise RuntimeError('Check TLSWrapper manager checksum.')
+    t=runpy.run_path(str(path))
+    while True:
+        heading('TLSWrapper 4.1.1  /  TCP')
+        records=t['inventory']()
+        if records:
+            ir,de,_,_,ssh=next(iter(records.values()))
+            print('  Entry',ir,'    Exit',de,'    SSH',ssh)
+            print('  User TCP    Link TCP    Xray TCP    Entry state')
+            for port,(_,_,_,link,_) in sorted(records.items()):
+                state=sp.run(['systemctl','is-active',f'tw-trial-{port}.service'],
+                             timeout=10,capture_output=True,text=True).stdout.strip() or '?'
+                print(f'  {port:<12}{link:<12}{port:<12}'+paint(state,92 if state=='active' else 93))
+            print('  '+'─'*52)
+            for row in [
+                (1,'Status & logs','وضعیت و گزارش دو سمت'),
+                (2,'Add ports','افزودن پورت'),
+                (3,'Remove ports','حذف پورت'),
+                (4,'Restart both','ری‌استارت دو سمت'),
+                (5,'Start both','شروع دو سمت'),
+                (6,'Stop both','توقف دو سمت'),
+                (7,'Enable at boot','فعال‌سازی شروع خودکار'),
+                (8,'Uninstall TLSWrapper','حذف کامل این تونل')]:
+                option(*row)
+        else:
+            print('  Not installed / نصب نشده')
+            option(1,'Install TLSWrapper','نصب تونل')
+        option(0,'Back','بازگشت')
+        key=ask('Choice')
+        if key in ('0',''):
+            return
+        try:
+            if key==('2' if records else '1'):
+                tw_setup(t,records)
+            elif records and key in ('1','3','4','5','6','7','8'):
+                act={'1':'status','3':'remove','4':'restart','5':'start','6':'stop',
+                     '7':'enable','8':'remove'}[key]
+                selected=sorted(records)
+                if key!='8':
+                    text=ask('User ports / پورت کاربر '+('[Enter = cancel]' if key=='3' else '[Enter = all]'))
+                    if key=='3' and not text:
+                        continue
+                    if text:
+                        selected=t['ports_from_text'](text)
+                if not set(selected).issubset(records):
+                    raise ValueError('Select ports from the displayed list.')
+                print('  TLSWrapper |',act,'|',pretty(selected))
+                if act in ('remove','stop','restart'):
+                    print('Open sessions on selected ports will disconnect. / ارتباط پورت‌های انتخابی قطع می‌شود.')
+                if act=='remove':
+                    print('Delete the selected services and keys on both hosts. Xray stays unchanged.')
+                    if ask('Type REMOVE to confirm')!='REMOVE':
+                        continue
+                elif act!='status' and not yes('Apply on both hosts? / تأیید'):
+                    continue
+                t['execute'](act,[records[n] for n in selected])
+            else:
+                print('Unknown choice.')
+        except (ValueError,RuntimeError,OSError,sp.SubprocessError) as exc:
+            print('Error:',exc)
+        ask('Enter / ادامه')
+
+
+TUNNELS = {1: ('TCP Pilot   2.2', 'نصب و مدیریت', pilot_menu),
+           2: ('TLSWrapper  4.1.1', 'نصب و مدیریت', tw_menu)}
 
 
 def main():
     if os.geteuid() != 0:
         raise RuntimeError('Run as root on the entry host.')
     while True:
-        heading('Tunnels')
+        heading('v3.0   /   TCP tunnels')
         for n,(name,fa,_) in TUNNELS.items():
-            option(n,name,fa)
+            option(n,name,fa,91 if n==1 else 92)
         option(0,'Exit','خروج')
         selected = ask('Choice')
         if selected == '0':

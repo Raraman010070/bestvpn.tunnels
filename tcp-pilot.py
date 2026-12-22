@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""TCP Pilot 2.1 | Multiple TCP ports over dedicated, mutually authenticated TLS links.
+"""TCP Pilot 2.2 | Multiple TCP ports over dedicated, mutually authenticated TLS links.
 
 Run install on the entry host. Supply addresses and --ports or answer the
 prompts. Use a list like 18001,18002,18003,20000-20004. Each user TCP
@@ -43,7 +43,11 @@ MAX_RECORD = 65536
 CONTROL = 'control.sock'
 DNS = 'relay.tcp-pilot.internal'
 CHUNK = 32768
-VERSION = '2.1'
+VERSION = '2.2'
+ORIGINAL_21 = 'cf330458ba348f05ad334bfb8bc0d30d3985556ff7e5d3dfbfd6369bb28df4e5'
+HELPER_HASH = '4a07317da56370e889d375d8f15c67c16814f2f527545ac66b1167262be42ba5'
+DROP = UNIT.parent / 'tcp-pilot.service.d/55-pilot-workers.conf'
+BIN = BASE / 'pilot-workers.py'
 ORIGINAL_V2 = '9d255fa713899ea3ed1ad824c1c1bb9559877a2d0351fd08d7244f6d538c7209'
 clock = time.monotonic
 wait = a.wait_for
@@ -60,24 +64,54 @@ def number(value):
 
 def capacity(value):
     n = number(value)
-    if not 160 <= n <= 2048:
-        raise ValueError('Choose a total limit between 160 and 2048')
+    if not 160 <= n <= 4096:
+        raise ValueError('Choose a total limit between 160 and 4096')
     return n
 
 
+def resources():
+    """Use CPU affinity, host RAM and visible cgroup v2 ceilings."""
+    cpu = len(os.sched_getaffinity(0))
+    ram = next((int(line.split()[1]) // 1024 for line in Path('/proc/meminfo').read_text().splitlines()
+                if line.startswith('MemAvailable:')), 0)
+    root = Path('/sys/fs/cgroup')
+    with contextlib.suppress(OSError, StopIteration):
+        rel = next(x[3:] for x in Path('/proc/self/cgroup').read_text().splitlines() if x.startswith('0::'))
+        if '..' not in Path(rel).parts:
+            group = root / rel.lstrip('/')
+            while True:
+                with contextlib.suppress(OSError, ValueError):
+                    quota, period = (group/'cpu.max').read_text().split()
+                    cpu = min(cpu, max(1, int(quota)//int(period)))
+                with contextlib.suppress(OSError, ValueError):
+                    free = int((group/'memory.max').read_text()) - int((group/'memory.current').read_text())
+                    ram = min(ram, max(0, free//1048576))
+                if group == root:
+                    break
+                group = group.parent
+    return cpu, ram
+
+
+def worker_count(pool):
+    cpu, ram = resources()
+    if ram < 512 or cpu < 2 or not hasattr(socket,'send_fds') or not hasattr(socket,'recv_fds'):
+        return 1
+    return min(pool, 2 if cpu <= 4 else 3 if cpu <= 6 else 4, max(2, ram//384))
+
+
 def suggested_limit():
-    """Conservative starting tiers, not a prediction of per-flow memory use."""
-    for line in Path('/proc/meminfo').read_text().splitlines():
-        if line.startswith('MemAvailable:'):
-            mib = int(line.split()[1]) // 1024
-            return 1024 if mib >= 1024 else 512 if mib >= 512 else 256 if mib >= 256 else 160
-    return 160
+    # Heuristic starting tiers. A single shared cap across ports and workers.
+    cpu, ram = resources()
+    by_cpu = 768 if cpu == 1 else 1536 if cpu == 2 else 2048 if cpu == 3 else 4096
+    by_ram = next(n for threshold,n in [(5120,4096),(3584,3072),(2560,2048),(1536,1280),
+                                        (1024,768),(512,384),(256,256),(0,160)] if ram >= threshold)
+    return min(by_cpu, by_ram)
 
 
 def select_limit(request):
     if request.get('max_active') is not None:
         return capacity(request['max_active'])
-    return min(capacity(request['suggested']), suggested_limit())
+    return max(capacity(request.get('floor',160)), min(capacity(request['suggested']), suggested_limit()))
 
 
 def ports_from_text(text):
@@ -403,7 +437,7 @@ class Pilot:
         times = sorted(self.samples)
         def pct(q):
             return times[math.ceil(q * len(times)) - 1] if times else None
-        return dict(role=self.cfg['role'], version=VERSION, uptime_s=int(clock()-self.since),
+        return dict(role=self.cfg['role'], version=VERSION, mode='single', workers=[], uptime_s=int(clock()-self.since),
                     max_active=self.max_active, peak_sockets=self.peak,
                     port_count=len(self.ports), ready=len(self.pool), open_sockets=self.active, local_link_cc=self.cc,
                     peer_link_cc=self.far_cc, reply_samples=len(times),
@@ -487,9 +521,362 @@ class Pilot:
             await listener.wait_closed()
 
 
+CLOCK = clock
+MAXMSG = MAX_RECORD
+
+class Replies(collections.deque):
+    def append(self,value):
+        super().append((time.monotonic_ns(), value))
+
+class Child:
+    """Only receives descriptors from its private parent socketpair."""
+    def __init__(self,channel,core,cfg,creds,pool):
+        self.channel=channel
+        self.pilot=core['Pilot'](cfg,creds)
+        self.pilot.max_active=4096  # Parent owns the shared live cap, including increases.
+        self.pilot.samples=Replies(maxlen=200)
+        self.pilot.ports=set(cfg['ports'])
+        self.pool=pool
+        self.jobs=set()
+        self.closed=0
+        self.finish=a.Event()
+
+    def post(self,record):
+        try:
+            self.channel.send(json.dumps(record,separators=(',',':')).encode())
+            return True
+        except BlockingIOError:
+            return False
+        except OSError:
+            self.finish.set()
+            return False
+
+    def summary(self):
+        p=self.pilot
+        return dict(counters=dict(p.stats),ready=len(p.pool),samples=list(p.samples),
+                    local_link_cc=p.cc,peer_link_cc=p.far_cc,closed=self.closed)
+
+    async def stream(self,s):
+        try:
+            # Owned by the parent until dispatch. The real local port is read
+            # from the accepted descriptor. Bytes can never select a target.
+            ip,port=s.getsockname()
+            if ip!=self.pilot.cfg['ir'] or port==self.pilot.cfg['link']:
+                raise ValueError('bad descriptor')
+            self.pilot.ports.add(port)
+            s.setblocking(False)
+            r,w=await a.open_connection(sock=s)
+            s=None
+            await self.pilot.accept(r,w)
+        except Exception as exc:
+            self.pilot.error('worker_io_errors',exc)
+        finally:
+            if s is not None:
+                s.close()
+            self.closed+=1
+            self.post({'closed':self.closed})
+
+    def receive(self):
+        for _ in range(32):
+            try:
+                msg, fds, flags, _=socket.recv_fds(self.channel, 8, 1)
+            except BlockingIOError:
+                return
+            except OSError:
+                self.finish.set()
+                return
+            if msg!=b'C' or len(fds)!=1 or flags & socket.MSG_CTRUNC:
+                for fd in fds:
+                    os.close(fd)
+                self.finish.set()
+                return
+            sock=socket.socket(fileno=fds[0])
+            os.set_inheritable(sock.fileno(),False)
+            task=a.create_task(self.stream(sock))
+            self.jobs.add(task)
+            task.add_done_callback(self.jobs.discard)
+
+    async def run(self):
+        loop=a.get_running_loop()
+        self.channel.setblocking(False)
+        loop.add_reader(self.channel,self.receive)
+        for sig in (signal.SIGTERM,signal.SIGINT):
+            loop.add_signal_handler(sig,self.finish.set)
+        reserve=[a.create_task(self.pilot.reserve()) for _ in range(self.pool)]
+        try:
+            while not self.finish.is_set():
+                self.post(self.summary())
+                try:
+                    await a.wait_for(self.finish.wait(),1)
+                except a.TimeoutError:
+                    pass
+        finally:
+            loop.remove_reader(self.channel)
+            self.channel.close()
+            jobs=reserve+list(self.jobs)
+            for task in jobs:
+                task.cancel()
+            await a.gather(*jobs,return_exceptions=True)
+
+class Slot:
+    def __init__(self,index,n):
+        self.index=index
+        self.n=n
+        self.out=None
+        self.proc=None
+        self.attempts=collections.deque()
+        self.boot()
+
+    def boot(self):
+        self.attempts.append(CLOCK())
+        self.born=CLOCK()
+        self.last=0
+        self.since=0
+        self.count=0
+        self.closed=0
+        self.report={}
+        self.out,child=socket.socketpair(socket.AF_UNIX,socket.SOCK_SEQPACKET)
+        self.out.setblocking(False)
+        with child:
+            self.proc=sp.Popen([sys.executable,'-I','-B','-u',str(Path(__file__).resolve()),'_child',
+                                str(child.fileno()),str(self.n)],pass_fds=(child.fileno(),),
+                               stdin=sp.DEVNULL)
+    def stop(self):
+        if self.out is not None:
+            self.out.close()
+        if self.proc is not None and self.proc.poll() is None:
+            self.proc.terminate()
+
+class Parent:
+    """A single global limit. Each accepted socket is handed to one worker."""
+    def __init__(self,core,cfg,n):
+        self.core=core
+        self.cfg=cfg
+        self.n=n
+        self.control=None
+        self.slots=[]
+        self.listeners={}
+        self.change_lock=a.Lock()
+        self.finish=a.Event()
+        self.since=CLOCK()
+        self.ports=core['validated'](cfg['ports'],cfg['link'])
+        self.max_active=core['capacity'](cfg['max_active'])
+        self.peak=0
+        self.counts=collections.Counter(busy=0,worker_restarts=0,dispatch_errors=0)
+        self.seq=0
+        self.error=None
+
+    def available(self):
+        return [s for s in self.slots if s.last and CLOCK()-s.last<8 and s.out.fileno()>=0]
+
+    def accept(self,listener):
+        for _ in range(32):
+            try:
+                conn,addr=listener.accept()
+            except BlockingIOError:
+                break
+            except (ConnectionAbortedError,InterruptedError):
+                continue
+            except OSError:
+                self.counts['accept_errors']+=1
+                return
+            with conn:
+                if self.cfg['tester'] and addr[0]!=self.cfg['tester']:
+                    self.counts['acl_denied']+=1
+                    continue
+                total=sum(s.count for s in self.slots)
+                if total>=self.max_active:
+                    self.counts['busy']+=1
+                    continue
+                self.seq+=1
+                order=sorted(self.available(),key=lambda s:(s.count,(s.index-self.seq)%self.n))
+                for slot in order:
+                    try:
+                        socket.send_fds(slot.out,[b'C'],[conn.fileno()])
+                    except OSError:
+                        continue
+                    slot.count+=1
+                    self.peak=max(self.peak,total+1)
+                    break
+                else:
+                    self.counts['dispatch_errors']+=1
+
+    def message(self,s):
+        for _ in range(64):
+            try:
+                raw=s.out.recv(MAXMSG)
+            except BlockingIOError:
+                return
+            except OSError:
+                raw=None
+            if not raw:
+                self.down(s)
+                return
+            msg=json.loads(raw)
+            done=msg['closed']-s.closed
+            if done<0 or done>s.count:
+                self.error='worker accounting mismatch'
+                self.finish.set()
+                return
+            s.count-=done
+            s.closed=msg['closed']
+            if 'counters' in msg:
+                s.report=msg
+                s.last=CLOCK()
+
+    def down(self,s):
+        if s.out.fileno()<0:
+            return
+        a.get_running_loop().remove_reader(s.out)
+        s.stop()
+        self.counts.update(s.report.get('counters',{}))
+        self.counts['lost_on_worker_exit']+=s.count
+        s.report={}
+        s.count=s.last=0
+        s.since=CLOCK()
+
+    def supervise(self):
+        loop=a.get_running_loop()
+        for s in self.slots:
+            if s.out.fileno()>=0 and CLOCK()-(s.last or s.born)>25:
+                self.down(s)
+            if s.out.fileno()>=0:
+                continue
+            if s.proc.poll() is None:
+                if CLOCK()-s.since>4:
+                    s.proc.kill()
+                continue
+            if CLOCK()-s.since<.5:
+                continue
+            while s.attempts and CLOCK()-s.attempts[0]>60:
+                s.attempts.popleft()
+            if len(s.attempts)>=4:
+                raise RuntimeError('Repeated worker startup failure')
+            s.boot()
+            self.counts['worker_restarts']+=1
+            loop.add_reader(s.out,self.message,s)
+
+    def close_port(self,sock):
+        a.get_running_loop().remove_reader(sock)
+        sock.close()
+
+    async def reconfigure(self,ports):
+        async with self.change_lock:
+            ports=self.core['validated'](ports,self.cfg['link'])
+            new={}
+            try:
+                for port in set(ports)-self.listeners.keys():
+                    sock=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
+                    new[port]=sock
+                    sock.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+                    sock.setblocking(False)
+                    sock.bind((self.cfg['ir'],port))
+                    sock.listen(512)
+                    if self.slots:
+                        a.get_running_loop().add_reader(sock,self.accept,sock)
+            except BaseException:
+                for sock in new.values():
+                    self.close_port(sock)
+                raise
+            self.listeners.update(new)
+            for port in self.listeners.keys()-set(ports):
+                self.close_port(self.listeners.pop(port))
+            self.ports=ports
+
+    def snapshot(self):
+        counters=self.counts.copy()
+        ready=0
+        replies=[]
+        workers=[]
+        cc=other='-'
+        for s in self.slots:
+            report=s.report
+            counters.update(report.get('counters',{}))
+            ready+=report.get('ready',0)
+            replies.extend(report.get('samples',[]))
+            if report.get('local_link_cc','-')!='-':
+                cc=report['local_link_cc']
+            if report.get('peer_link_cc','-')!='-':
+                other=report['peer_link_cc']
+            workers.append(dict(pid=s.proc.pid,open=s.count,ready=report.get('ready',0),
+                                 age_s=round(CLOCK()-s.last,1) if s.last else None))
+        selected=sorted(v for _,v in sorted(replies)[-200:])
+        def pct(k):
+            return selected[math.ceil(k*len(selected))-1] if selected else None
+        return dict(role='entry',version=self.core['VERSION'],mode='parallel',workers=workers,
+                    uptime_s=int(CLOCK()-self.since),max_active=self.max_active,
+                    open_sockets=sum(s.count for s in self.slots),peak_sockets=self.peak,
+                    port_count=len(self.ports),ready=ready,local_link_cc=cc,peer_link_cc=other,
+                    reply_samples=len(selected),first_reply_p50_ms=pct(.5),first_reply_p95_ms=pct(.95),
+                    **counters)
+
+    async def run(self):
+        loop=a.get_running_loop()
+        for sig in (signal.SIGTERM,signal.SIGINT):
+            loop.add_signal_handler(sig,self.finish.set)
+        try:
+            # Bind before workers open any outbound sockets on ephemeral ports.
+            await self.reconfigure(self.ports)
+            share,extra=divmod(self.cfg['pool'],self.n)
+            for i in range(self.n):
+                s=Slot(i,share+int(i<extra))
+                self.slots.append(s)
+                loop.add_reader(s.out,self.message,s)
+            while len(self.available())<self.n:
+                if self.finish.is_set():
+                    return
+                if CLOCK()-self.since>10:
+                    raise RuntimeError('Workers did not start')
+                await a.sleep(.05)
+            for listener in self.listeners.values():
+                loop.add_reader(listener,self.accept,listener)
+            path=RUN/self.core['CONTROL']
+            path.unlink(missing_ok=True)
+            async def handle(r,w):
+                await self.core['Pilot'].control_call(self,r,w)
+            self.control=await a.start_unix_server(handle,str(path))
+            path.chmod(0o600)
+            print('TCP Pilot 2.2 parallel entry ready. Workers:',self.n,flush=True)
+            tick=0
+            while not self.finish.is_set():
+                self.supervise()
+                if CLOCK()>=tick:
+                    tmp=RUN/'stats.tmp'
+                    tmp.write_text(json.dumps(self.snapshot(),indent=2)+'\n')
+                    tmp.replace(RUN/'stats.json')
+                    tick=CLOCK()+2
+                try:
+                    await a.wait_for(self.finish.wait(),.25)
+                except a.TimeoutError:
+                    pass
+            if self.error:
+                raise RuntimeError(self.error)
+        finally:
+            if self.control:
+                self.control.close()
+            for sock in self.listeners.values():
+                self.close_port(sock)
+            for s in self.slots:
+                if s.out.fileno()>=0:
+                    loop.remove_reader(s.out)
+                s.stop()
+            until=CLOCK()+3
+            while any(s.proc.poll() is None for s in self.slots) and CLOCK()<until:
+                await a.sleep(.05)
+            for s in self.slots:
+                if s.proc.poll() is None:
+                    s.proc.kill()
+                s.proc.wait(timeout=1)
+
+
 async def run():
     creds = Path(os.environ['CREDENTIALS_DIRECTORY'])
     cfg = json.loads((creds / "settings.json").read_text())
+    if cfg['role'] == 'entry':
+        n = worker_count(cfg['pool'])
+        if n > 1:
+            await Parent(globals(), cfg, n).run()
+            return
     relay_service = Pilot(cfg, creds, RUN / 'stats.json')
     stop = a.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -551,7 +938,7 @@ TimeoutStopSec=10
 RuntimeDirectory={NAME}
 RuntimeDirectoryMode=0700
 UMask=0077
-LimitNOFILE=8192
+LimitNOFILE=32768
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
@@ -626,8 +1013,8 @@ def check_targets(ports):
     for row in listing.splitlines():
         fields = row.split(None, 5)
         if len(fields) == 6 and 'xray' in fields[5].lower():
-            tail = fields[3].rsplit(':',1)[-1]
-            if tail.isdecimal():
+            ip,tail = fields[3].rsplit(':',1)
+            if ip in ('0.0.0.0','*','127.0.0.1','[::]','[::ffff:127.0.0.1]') and tail.isdecimal():
                 seen.add(int(tail))
     missing = sorted(set(ports) - seen)
     if missing:
@@ -707,7 +1094,8 @@ def cleanup():
         ctl('disable','--now', NAME)
         UNIT.unlink()
         ctl('daemon-reload')
-    for file in ('settings.json', 'self.pem', 'self.key', 'peer.pem', 'relay.py', 'owner','relay-v2.0.py.bak'):
+    for file in ('settings.json', 'self.pem', 'self.key', 'peer.pem', 'relay.py', 'owner','relay-v2.0.py.bak','relay-v2.1.py.bak',
+                 'pilot-workers.py.bak','55-pilot-workers.conf.bak','old-unit.bak'):
         (BASE / file).unlink(missing_ok=True)
     try:
         BASE.rmdir()
@@ -765,24 +1153,61 @@ def update_ports(old, ports):
     return new
 
 
+def override(n):
+    return ('# bestvpn.tunnels optional parallel entry, TCP Pilot 2.1\n'
+            f'[Service]\nLoadCredential=pilot-workers.py:{BIN}\nExecStart=\n'
+            f'ExecStart=/usr/bin/python3 -I -B -u %d/pilot-workers.py _run {n}\n').encode()
+
+def old_files(cfg, previous):
+    digest = hashlib.sha256(previous).hexdigest()
+    files = {UNIT: service_text(cfg).replace('LimitNOFILE=32768','LimitNOFILE=8192').encode()}
+    if BIN.exists() or BIN.is_symlink():
+        if BIN.is_symlink() or digest != ORIGINAL_21 or cfg['role'] != 'entry':
+            raise RuntimeError('Unexpected helper file.')
+        files[BIN] = BIN.read_bytes()
+        if hashlib.sha256(files[BIN]).hexdigest() != HELPER_HASH:
+            raise RuntimeError('Modified worker add-on. Check the original file.')
+    if DROP.exists() or DROP.is_symlink():
+        if DROP.is_symlink() or DROP.parent.is_symlink() or BIN not in files:
+            raise RuntimeError('Unexpected worker override.')
+        files[DROP] = DROP.read_bytes()
+        if files[DROP] not in [override(n) for n in (2,3,4)]:
+            raise RuntimeError('Unknown worker override. No changes.')
+    return files
+
+
+def backups(files, previous):
+    ver = '2.0' if hashlib.sha256(previous).hexdigest()==ORIGINAL_V2 else '2.1'
+    save = {BASE/f'relay-v{ver}.py.bak': previous}
+    for path, data in files.items():
+        save[BASE/('old-unit.bak' if path == UNIT else path.name+'.bak')] = data
+    for target, data in save.items():
+        if target.is_symlink() or (target.exists() and target.read_bytes() != data):
+            raise RuntimeError('Unexpected backup: '+str(target))
+    return save
+
+
 def check_upgrade(old, source, action):
-    if (UNIT.is_symlink() or UNIT.read_text() != service_text(old)
-            or (BASE/'relay.py').is_symlink()):
-        raise RuntimeError('Unexpected installation or service file. No change.')
+    if (UNIT.is_symlink() or (BASE/'relay.py').is_symlink()):
+        raise RuntimeError('Unexpected installation. No changes.')
     previous = (BASE/'relay.py').read_bytes()
     if previous != source:
-        if action != 'upgrade' or hashlib.sha256(previous).hexdigest() != ORIGINAL_V2:
-            raise RuntimeError('Expected the original TCP Pilot 2.0 or this exact release.')
-        backup = BASE/'relay-v2.0.py.bak'
-        if backup.is_symlink() or (backup.exists() and backup.read_bytes() != previous):
-            raise RuntimeError('Unexpected backup file. No change.')
-    elif 'max_active' not in old:
-        raise RuntimeError('Incomplete settings, check the installed version.')
+        if action != 'upgrade' or hashlib.sha256(previous).hexdigest() not in (ORIGINAL_V2,ORIGINAL_21):
+            raise RuntimeError('Expected TCP Pilot 2.0, 2.1 or this exact release.')
+        files = old_files(old, previous)
+        if UNIT.read_bytes() != files[UNIT]:
+            raise RuntimeError('Modified original service. No changes.')
+        extras = sp.check_output(['systemctl','show',NAME,'-p','DropInPaths','--value'],text=True,timeout=10)
+        if any(Path(x) not in files for x in extras.split()):
+            raise RuntimeError('Review custom systemd overrides before upgrading.')
+        backups(files, previous)
+    elif 'max_active' not in old or UNIT.read_text()!=service_text(old) or DROP.exists():
+        raise RuntimeError('Unexpected service or settings.')
     return previous
 
 
 def atomic_code(target, data):
-    with tempfile.NamedTemporaryFile('wb', dir=BASE, delete=False) as temp:
+    with tempfile.NamedTemporaryFile('wb', dir=target.parent, delete=False) as temp:
         path = Path(temp.name)
         try:
             temp.write(data)
@@ -802,10 +1227,18 @@ def stage_limit(old, n, source, action):
         return
     replace = previous != source
     if replace:
-        atomic_code(BASE/'relay-v2.0.py.bak', previous)
+        files = old_files(old, previous)
+        for target, data in backups(files, previous).items():
+            atomic_code(target, data)
     try:
         if replace:
             atomic_code(BASE/'relay.py', source)
+            atomic_code(UNIT, service_text(new).encode())
+            UNIT.chmod(0o644)
+            for path in (DROP,BIN):
+                if path in files:
+                    path.unlink()
+            ctl('daemon-reload')
         atomic_settings(new)
         if replace:
             ctl('restart', NAME)
@@ -817,6 +1250,10 @@ def stage_limit(old, n, source, action):
         say('Restoring previous local version and settings.')
         if replace:
             atomic_code(BASE/'relay.py', previous)
+            for path, data in files.items():
+                atomic_code(path,data)
+            UNIT.chmod(0o644)
+            ctl('daemon-reload')
         atomic_settings(old)
         if replace:
             ctl('restart', NAME)
@@ -828,6 +1265,8 @@ def stage_limit(old, n, source, action):
 def peer_limit(old, request, source):
     if old is None or any(request[k] != old[k] for k in ('ir','de','link','ports','pool','pair')):
         raise RuntimeError('Different server pair, link or port list.')
+    if request['action']=='upgrade':
+        check_targets(old['ports'])
     n = select_limit(request)
     with stage_limit(old, n, source, request['action']):
         send_record(sys.stdout.buffer, {'limit': n})
@@ -839,18 +1278,20 @@ def peer_limit(old, request, source):
 def set_limit(cfg, args, source):
     check_upgrade(cfg, source, args.action)
     requested = args.max_active
-    if requested is None and 'max_active' in cfg:
+    if requested is None and 'max_active' in cfg and args.action != 'upgrade':
         requested = cfg['max_active']
-    request = dict(cfg, action=args.action, max_active=requested, suggested=suggested_limit(),
+    request = dict(cfg, action=args.action, floor=cfg.get('max_active',160), max_active=requested, suggested=suggested_limit(),
                    ssh_port=args.ssh_port or cfg['ssh_port'])
     if args.action == 'upgrade':
-        say('Upgrading 2.0 restarts TCP Pilot on both hosts. Current sessions will reconnect via their clients.')
+        say('Upgrading 2.0/2.1 restarts TCP Pilot on both hosts. Current sessions will reconnect via their clients.')
     proc = remote(request, source)
     try:
         n = capacity(consume(proc.stdout)['limit'])
         if requested is not None and n != requested:
             raise RuntimeError('Unexpected session limit from exit')
         with stage_limit(cfg, n, source, args.action) as new:
+            if args.action == 'upgrade':
+                a.run(probe(new, BASE))
             send_record(proc.stdin, {'commit': cfg['pair']})
         if consume(proc.stdout).get('ok') is not True:
             raise RuntimeError('No final confirmation from exit')
@@ -860,8 +1301,6 @@ def set_limit(cfg, args, source):
     describe(new)
     if n == 160 and requested is None:
         say('Low available memory on at least one host. Review free -h before raising the limit.')
-    if args.action == 'upgrade':
-        a.run(probe(new, BASE))
     log('Run status after real traffic. Watch busy, open_sockets and peak_sockets.')
 
 
@@ -1033,7 +1472,7 @@ def change(cfg, action, requested, source, ssh_port):
 
 def ipv4(s):
     address = ipaddress.IPv4Address(s)
-    if address.is_unspecified or address.is_multicast or address.is_reserved:
+    if address.is_loopback or address.is_unspecified or address.is_multicast or address.is_reserved:
         raise ValueError('Expected a unicast IPv4 address')
     return str(address)
 
@@ -1077,6 +1516,12 @@ def operation_lock():
 
 
 def main():
+    if len(sys.argv)==4 and sys.argv[1]=='_child':
+        creds = Path(os.environ['CREDENTIALS_DIRECTORY'])
+        cfg = json.loads((creds/'settings.json').read_text())
+        with socket.socket(fileno=int(sys.argv[2])) as channel:
+            a.run(Child(channel, globals(), cfg, creds, int(sys.argv[3])).run())
+        return
     if sys.argv[1:] == ['run']:
         a.run(run())
         return
@@ -1091,8 +1536,8 @@ def main():
     setup_cli.add_argument('--enable', action='store_true', help='Start on future boots')
     setup_cli.add_argument('--ssh-port', type=number, default=22)
     setup_cli.add_argument('--ports', type=ports_from_text, help='TCP ports, e.g. 18001,18002,18005-18010')
-    setup_cli.add_argument('--max-active', type=capacity, help='Total concurrent user connections (160..2048, default automatic)')
-    for action, desc in [('upgrade','Update an original 2.0 pair in place'), ('capacity','Change total connection limit live')]:
+    setup_cli.add_argument('--max-active', type=capacity, help='Total concurrent user connections (160..4096, default automatic)')
+    for action, desc in [('upgrade','Update an original 2.0/2.1 pair in place'), ('capacity','Change total connection limit live')]:
         sub = actions.add_parser(action, help=desc)
         sub.add_argument('--max-active', type=capacity, required=action=='capacity')
         sub.add_argument('--ssh-port', type=number)
