@@ -105,20 +105,30 @@ def cert_pair(role):
 def config(role, key, pem, peer, budget, target):
     require(peer.count('BEGIN CERTIFICATE') == 1 and len(peer) <= 4096, 'Peer certificate invalid')
     ssl.PEM_cert_to_DER_cert(peer)
+    plan=budget if isinstance(budget,dict) else None
+    if plan:
+        budget=256 if role=='entry' else plan['limit']
     c = dict(mux_protocol='h2mux', api_listen='', log='stdout',
-             no_redial=False, max_sessions=8, max_startups='4:40:16',
+             no_redial=False, max_sessions=80, max_startups='12:30:32',
              tls=dict(cert=pem,key=key,authcerts=[peer],system_trust=False,sni=SERVER_NAME),
              identity={'claim':role+'-'+str(USER_PORT), 'verify':True},
              tcp=dict(nodelay=True,keepalive=True,backlog=1024),
              mux=dict(max_streams=budget,max_halfopen=budget+8,keepalive=25,timeout=15,
                       send_timeout=25,connect_timeout=15,lossymux={'enabled':False}))
     if role == 'entry':
+        if plan:
+            c['pool_v1']=plan
         c.update(listen=target, mux_connect=f'{DE}:{LINK}')
     else:
         c.update(mux_listen=f'{DE}:{LINK}', connect=target)
     return c
 
-def unit_text(role, root, mem):
+def unit_text(role, root, mem, pooled=True):
+    runtime=''
+    command=f'{root}/tlswrapper -c %d/link.json'
+    if role=='entry' and pooled:
+        runtime=f'RuntimeDirectory={root.name}\nRuntimeDirectoryMode=0700\nTasksMax=1536\n'
+        command=f'/usr/bin/python3 -I -B -u {root}/pool.py _pool %d/link.json {root}/tlswrapper /run/{root.name}'
     # The optional kernel IP filter is defense in depth. mTLS remains mandatory.
     filt = f'IPAddressDeny=any\nIPAddressAllow=127.0.0.1/32 {IR}/32\n' if role=='exit' else ''
     caps='CAP_NET_BIND_SERVICE' if role=='entry' and USER_PORT<1024 else ''
@@ -133,7 +143,7 @@ StartLimitBurst=6
 Type=simple
 DynamicUser=yes
 LoadCredential=link.json:{root}/private/config.json
-ExecStart={root}/tlswrapper -c %d/link.json
+{runtime}ExecStart={command}
 Environment=GOMEMLIMIT={mem}MiB
 Restart=on-failure
 RestartSec=4
@@ -232,6 +242,391 @@ def digest(data):
 def avail():
     return next(int(l.split()[1])//1024 for l in Path('/proc/meminfo').read_text().splitlines() if l.startswith('MemAvailable:'))
 
+# Multi-link entry. The pinned upstream executable is unmodified. Its stdout
+# reports a completed mux handshake, which is required before dispatch.
+import asyncio as aio
+from collections import Counter, deque
+import math, random, resource
+
+def resources():
+    cpu=len(os.sched_getaffinity(0))
+    ram=avail()
+    root=Path('/sys/fs/cgroup')
+    with contextlib.suppress(OSError, StopIteration):
+        rel=next(x[3:] for x in Path('/proc/self/cgroup').read_text().splitlines() if x.startswith('0::'))
+        if '..' not in Path(rel).parts:
+            group=root/rel.lstrip('/')
+            while True:
+                with contextlib.suppress(OSError,ValueError,ZeroDivisionError):
+                    quota,period=(group/'cpu.max').read_text().split()
+                    cpu=min(cpu,max(1,int(quota)//int(period)))
+                with contextlib.suppress(OSError,ValueError):
+                    remain=int((group/'memory.max').read_text())-int((group/'memory.current').read_text())
+                    ram=min(ram,max(0,remain//1048576))
+                if group==root:
+                    break
+                group=group.parent
+    return cpu,ram
+
+def pool_plan(share,cpu):
+    # Per user port. CPU and RAM thresholds are admission heuristics.
+    by_ram=next(n for threshold,n in [(2800,8192),(2000,6144),(1350,4608),(900,3072),
+                  (650,2048),(400,1024),(250,512),(0,256)] if share>=threshold)
+    maximum=min(by_ram,2048 if cpu<=1 else 6144 if cpu==2 else 8192)
+    return dict(limit=maximum,min_links=2 if maximum<2048 else 4,
+                max_links=max(2,math.ceil(maximum/128)),per_link=224,
+                reserve_mib=96 if share<650 else 192 if share<1600 else 384)
+
+class End(aio.Protocol):
+    def __init__(self,flow,side):
+        self.flow=flow
+        self.side=side
+
+    def connection_made(self,transport):
+        f=self.flow
+        if f.closed:
+            transport.close()
+            return
+        f.sides[self.side]=transport
+        transport.set_write_buffer_limits(high=65536,low=16384)
+        transport.get_extra_info('socket').setsockopt(socket.SOL_SOCKET,socket.SO_KEEPALIVE,1)
+        if self.side==0:
+            transport.pause_reading()
+            f.pool.admit(f)
+        else:
+            f.pool.metrics['opened']+=1
+            f.sides[0].resume_reading()
+
+    def data_received(self,data):
+        f=self.flow
+        if f.closed:
+            return
+        other=f.sides[1-self.side]
+        if not other or other.is_closing():
+            f.close()
+            return
+        f.last=time.monotonic()
+        f.pool.bytes[self.side]+=len(data)
+        other.write(data)
+
+    def pause_writing(self):
+        peer=self.flow.sides[1-self.side]
+        if peer and not peer.is_closing():
+            peer.pause_reading()
+
+    def resume_writing(self):
+        peer=self.flow.sides[1-self.side]
+        if peer and not peer.is_closing():
+            peer.resume_reading()
+
+    def eof_received(self):
+        f=self.flow
+        if f.closed:
+            return False
+        f.half+=1
+        other=f.sides[1-self.side]
+        if other and not other.is_closing():
+            other.write_eof()
+        if f.half>=2:
+            f.close(clean=True)
+        return True
+
+    def connection_lost(self,exc):
+        self.flow.close(clean=exc is None)
+
+class Flow:
+    def __init__(self,pool):
+        self.pool=pool
+        self.sides=[None,None]
+        self.closed=False
+        self.half=0
+        self.link=None
+        self.last=time.monotonic()
+
+    def close(self,clean=False):
+        if self.closed:
+            return
+        self.closed=True
+        if self.link:
+            self.link.flows.discard(self)
+        self.pool.active.discard(self)
+        for t in self.sides:
+            if t:
+                if clean:
+                    t.close()
+                else:
+                    t.abort()
+
+    async def attach(self):
+        try:
+            # There is no replay. Retry another local endpoint only before
+            # any client bytes can be read by the front transport.
+            while self.link and not self.closed:
+                link=self.link
+                try:
+                    await aio.wait_for(aio.get_running_loop().create_connection(
+                        lambda:End(self,1),LO,link.port,family=socket.AF_INET),3)
+                    return
+                except (OSError,aio.TimeoutError):
+                    self.pool.metrics['local_connect_failures']+=1
+                    if self.sides[1] or self.closed:
+                        break
+                    link.flows.discard(self)
+                    self.link=None
+                    link.fail()
+                    if self.pool.assign(self):
+                        continue
+                    break
+        except Exception:
+            self.pool.metrics['attach_errors']+=1
+        self.close()
+
+class Lane:
+    def __init__(self,pool,serial):
+        self.pool=pool
+        self.serial=serial
+        self.flows=set()
+        self.ready=self.draining=self.retired=False
+        self.proc=None
+        self.port=None
+        self.born=time.monotonic()
+        self.task=aio.create_task(self.run())
+
+    def fail(self):
+        self.ready=False
+        if self.proc and self.proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                self.proc.terminate()
+
+    def retire(self):
+        if not self.flows:
+            self.retired=True
+            self.fail()
+
+    async def run(self):
+        p=self.pool
+        memfd=None
+        try:
+            with socket.socket() as sock:
+                sock.bind((LO,0))
+                self.port=sock.getsockname()[1]
+            conf=dict(p.template,listen=endpoint(LO,self.port),no_redial=False)
+            # Never write TLS keys to temporary files or command arguments.
+            memfd=os.memfd_create('tw-config',os.MFD_CLOEXEC)
+            with os.fdopen(os.dup(memfd),'wb') as out:
+                out.write(json.dumps(conf).encode())
+            os.lseek(memfd,0,os.SEEK_SET)
+            self.proc=await aio.create_subprocess_exec(str(p.exe),'-c',f'/proc/self/fd/{memfd}',
+                    pass_fds=(memfd,),stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,env={**os.environ,'GOMAXPROCS':'1','GOMEMLIMIT':'64MiB'})
+            os.close(memfd)
+            memfd=None
+            while not self.retired and not p.stopping:
+                if not self.ready:
+                    line=await aio.wait_for(self.proc.stdout.readline(),max(.2,23-(time.monotonic()-self.born)))
+                else:
+                    line=await self.proc.stdout.readline()
+                if not line or b': session closed' in line:
+                    break
+                if b': session established (' in line and not self.ready:
+                    # Only use a listener held by this child, on loopback.
+                    for _ in range(10):
+                        listing=await aio.to_thread(run,'ss','-Hlnpt',f'sport = :{self.port}',timeout=4)
+                        if any(f'pid={self.proc.pid},' in l and f' {LO}:{self.port} ' in l for l in listing.splitlines()):
+                            break
+                        await aio.sleep(.1)
+                    else:
+                        raise RuntimeError('No verified listener')
+                    if self.proc.returncode is not None or self.retired or p.stopping:
+                        break
+                    self.ready=True
+                    p.metrics['links_established']+=1
+                    p.failures=0
+                    p.dispatch()
+        except Exception as e:
+            p.metrics['start_or_read_errors']+=1
+            if time.monotonic()-p.last_error>10:
+                print('TLSWrapper link error',type(e).__name__,flush=True)
+                p.last_error=time.monotonic()
+        finally:
+            if memfd is not None:
+                os.close(memfd)
+            self.fail()
+            p.links.discard(self)
+            if not self.retired and not p.stopping:
+                p.metrics['link_failures']+=1
+                p.metrics['lost_on_link_failure']+=len(self.flows)
+                p.failures=min(6,p.failures+1)
+                p.retry_at=time.monotonic()+min(10,.2*2**p.failures)+random.random()*.25
+            for f in tuple(self.flows):
+                f.close()
+            if self.proc:
+                try:
+                    await aio.wait_for(self.proc.communicate(),2)
+                except aio.TimeoutError:
+                    with contextlib.suppress(ProcessLookupError):
+                        self.proc.kill()
+                    await self.proc.communicate()
+
+class LinkPool:
+    def __init__(self,conf,exe,runtime):
+        self.plan=conf.pop('pool_v1')
+        self.template=conf
+        self.exe,self.runtime=exe,runtime
+        self.listen_ip,port=conf['listen'].rsplit(':',1)
+        self.port=number(port)
+        self.limit=self.plan['limit']
+        require(0<self.limit<=8192 and 2<=self.plan['min_links']<=self.plan['max_links']<=64
+                and 0<self.plan['per_link']<conf['mux']['max_streams']<=256,'Invalid pool')
+        require(conf['mux_protocol']=='h2mux' and not conf.get('api_listen') and
+                conf['identity']['verify'] and conf['tls']['authcerts'],'Invalid entry config')
+        self.active=set()
+        self.queue=deque()
+        self.links=set()
+        self.tasks=set()
+        self.metrics=Counter(opened=0,busy=0,link_failures=0,lost_on_link_failure=0,queue_timeout=0)
+        self.bytes=[0,0]
+        self.stopping=False
+        self.stop=aio.Event()
+        self.peak=self.serial=self.failures=0
+        self.started=time.monotonic()
+        self.last_error=self.retry_at=self.last_scale_down=0
+        self.next_spawn=0
+        self.ceiling=0
+        self.reason='starting'
+        self.desired=self.plan['min_links']
+        self.update_budget()
+
+    def update_budget(self):
+        cpu,self.ram=resources()
+        left=max(0,self.ram-self.plan['reserve_mib'])
+        # Reserve two sockets for each active flow and headroom for service FDs.
+        fds=max(0,(resource.getrlimit(resource.RLIMIT_NOFILE)[0]-512)//2)
+        limits=[(self.limit,'plan'),(len(self.active)+left*2,'ram'),(fds,'files'),
+                (2048 if cpu==1 else 6144 if cpu==2 else 8192,'cpu')]
+        self.ceiling,self.reason=min(limits)
+
+    def admit(self,flow):
+        if len(self.active)>=self.ceiling or self.stopping:
+            self.metrics['busy']+=1
+            flow.close()
+            return
+        self.active.add(flow)
+        self.peak=max(self.peak,len(self.active))
+        if self.assign(flow):
+            aio.create_task(flow.attach())
+        elif len(self.queue)<1024:
+            self.queue.append(flow)
+        else:
+            self.metrics['busy']+=1
+            flow.close()
+
+    def assign(self,flow):
+        candidate=min((l for l in self.links if l.ready and not l.draining
+                      and len(l.flows)<self.plan['per_link']),
+                      key=lambda l:(len(l.flows),l.serial),default=None)
+        if not candidate:
+            return False
+        candidate.flows.add(flow)
+        flow.link=candidate
+        return True
+
+    def dispatch(self):
+        while self.queue:
+            flow=self.queue[0]
+            if flow.closed:
+                self.queue.popleft()
+            elif time.monotonic()-flow.last>8:
+                self.queue.popleft()
+                self.metrics['queue_timeout']+=1
+                flow.close()
+            elif not self.assign(flow):
+                break
+            else:
+                self.queue.popleft()
+                aio.create_task(flow.attach())
+
+    def balance(self,now):
+        target=min(self.plan['max_links'],self.plan['min_links']+math.ceil(len(self.active)/128))
+        self.desired=target
+        links=[l for l in self.links if not l.retired]
+        usable=[l for l in links if not l.draining]
+        if len(usable)<target or self.queue:
+            self.last_scale_down=now
+            for l in links:
+                if l.draining and len(usable)<target:
+                    l.draining=False
+                    usable.append(l)
+            pending=sum(not l.ready for l in links)
+            if (len(usable)<target and pending<4 and now>=max(self.retry_at,self.next_spawn)
+                    and (self.ram>self.plan['reserve_mib'] or len(links)<self.plan['min_links'])):
+                self.serial+=1
+                l=Lane(self,self.serial)
+                self.links.add(l)
+                self.tasks.add(l.task)
+                l.task.add_done_callback(self.tasks.discard)
+                self.next_spawn=now+.06
+        elif len(usable)<=target:
+            self.last_scale_down=now
+        elif now-self.last_scale_down>60 and not self.queue:
+            extra=len(usable)-target
+            for l in sorted(usable,key=lambda l:len(l.flows))[:extra]:
+                l.draining=True
+        for l in links:
+            if l.draining and not l.flows:
+                l.retire()
+        self.dispatch()
+
+    def report(self):
+        links=sorted(self.links,key=lambda l:l.serial)
+        summary=dict(mode='multi',active=len(self.active),peak=self.peak,waiting=len(self.queue),
+            max_active=self.limit,admission_limit=self.ceiling,limit_reason=self.reason,available_mib=self.ram,
+            ready_links=sum(l.ready and not l.draining for l in links),desired_links=self.desired,
+            max_links=self.plan['max_links'],max_per_link=self.plan['per_link'],
+            bytes_in=self.bytes[0],bytes_out=self.bytes[1],pid=os.getpid(),uptime=int(time.monotonic()-self.started),
+            links=[dict(pid=l.proc.pid if l.proc else 0,active=len(l.flows),ready=l.ready,draining=l.draining)
+                   for l in links],**self.metrics)
+        save(self.runtime/'pool.json',json.dumps(summary,indent=2))
+
+    async def run(self):
+        loop=aio.get_running_loop()
+        for sig in (signal.SIGTERM,signal.SIGINT):
+            loop.add_signal_handler(sig,self.stop.set)
+        srv=await loop.create_server(lambda:End(Flow(self),0),self.listen_ip,self.port,
+                family=socket.AF_INET,backlog=2048,reuse_address=True)
+        next_check=next_idle=0
+        try:
+            while not self.stop.is_set():
+                now=time.monotonic()
+                if now>=next_check:
+                    self.update_budget()
+                    self.report()
+                    next_check=now+1
+                if now>=next_idle:
+                    for f in tuple(self.active):
+                        if now-f.last>(60 if f.half else 900):
+                            self.metrics['idle_closes']+=1
+                            f.close()
+                    next_idle=now+10
+                self.balance(now)
+                await aio.sleep(.075)
+        finally:
+            self.stopping=True
+            srv.close()
+            await srv.wait_closed()
+            for f in tuple(self.active):
+                f.close()
+            for l in tuple(self.links):
+                l.retire()
+            if self.tasks:
+                await aio.gather(*tuple(self.tasks),return_exceptions=True)
+
+def run_pool(configuration,exe,run_dir):
+    os.umask(0o077)
+    pool=LinkPool(json.loads(Path(configuration).read_text()),Path(exe),Path(run_dir))
+    aio.run(pool.run())
+
+
 class Host:
     def __init__(self,role):
         self.role=role
@@ -244,6 +639,7 @@ class Host:
         self.unit_written=False
         self.created=False
         self.test_stop=None
+        self.before=None
 
     def sysunit(self,*args,check=True):
         return run('systemctl','--no-pager',*args,SERVICE,check=check)
@@ -272,7 +668,9 @@ class Host:
             check_backend()
         mem=avail()
         require(mem>=192, 'Insufficient available RAM for this trial')
-        return dict(arch=arch,ram=mem,cpu=len(os.sched_getaffinity(0)),time=int(time.time()),
+        cpu,mem=resources()
+        require(mem>=192,'Insufficient memory for TLSWrapper')
+        return dict(arch=arch,ram=mem,cpu=cpu,time=int(time.time()),
                     cc=Path('/proc/sys/net/ipv4/tcp_congestion_control').read_text().strip())
 
     def stage(self,binary,cap,mem):
@@ -291,7 +689,8 @@ class Host:
         save(self.dir/'ssh',str(SSH_PORT))
         save(self.root/'tlswrapper',binary,0o755)
         self.root.chmod(0o755)
-        content=unit_text(self.role,self.root,mem)
+        self.helper(cap)
+        content=unit_text(self.role,self.root,mem,isinstance(cap,dict))
         save(self.dir/'unit.sha',digest(content.encode()))
         with self.unit.open('x') as f:
             self.unit_written=True
@@ -304,6 +703,8 @@ class Host:
         return int(self.sysunit('show','-p','MainPID','--value',check=False) or 0)
 
     def count(self,key,port,listen=False):
+        if self.is_entry and not listen and key=='dport' and port==LINK and (self.dir/'pool.sha').exists():
+            return self.pool_state().get('ready_links',0)
         pid=self.pid()
         if pid<=0:
             return 0
@@ -368,7 +769,108 @@ class Host:
         require(not (self.root/'tlswrapper').is_symlink() and
                 digest((self.root/'tlswrapper').read_bytes())==HASHES[platform.machine()],
                 'Unexpected binary. Check the installation manually.')
+        if self.is_entry:
+            helper=self.root/'pool.py'
+            sig=self.dir/'pool.sha'
+            require(not helper.is_symlink() and not sig.is_symlink() and
+                    ((not helper.exists() and not sig.exists() and b'pool.py' not in self.unit.read_bytes()) or
+                     (helper.is_file() and sig.is_file() and digest(helper.read_bytes())==sig.read_text()
+                      and b'pool.py' in self.unit.read_bytes())),'Unexpected pool files')
         return True
+
+    def migration_info(self):
+        arch=self.verify_host()
+        self.owned()
+        if not self.is_entry:
+            check_backend()
+        cfg=json.loads((self.dir/'config.json').read_text())
+        if self.is_entry:
+            require(cfg['listen']==endpoint(IR,USER_PORT) and cfg['mux_connect']==endpoint(DE,LINK),
+                    'Entry endpoint changed. No update.')
+        else:
+            require(cfg['mux_listen']==endpoint(DE,LINK) and cfg['connect']==endpoint(LO,USER_PORT),
+                    'Exit endpoint changed. No update.')
+        require(cfg['mux_protocol']=='h2mux' and cfg['identity']['verify'] and
+                len(cfg['tls']['authcerts'])==1 and not cfg.get('api_listen'),'Unsupported configuration.')
+        cpu,ram=resources()
+        return dict(arch=arch,ram=ram,cpu=cpu)
+
+    def convert(self,plan,mem):
+        self.migration_info()
+        require(self.before is None and not self.created,'Already in progress')
+        old=json.loads((self.dir/'config.json').read_text())
+        sslpart=old['tls']
+        address=endpoint(IR if self.is_entry else LO,USER_PORT)
+        obj=config(self.role,sslpart['key'],sslpart['cert'],sslpart['authcerts'][0],plan,address)
+        targets=[self.unit,self.dir/'unit.sha',self.dir/'config.json']
+        if self.is_entry:
+            targets.extend([self.root/'pool.py',self.dir/'pool.sha'])
+        self.before=({p:(p.read_bytes() if p.exists() else None) for p in targets},self.pid()>0)
+        try:
+            self.sysunit('stop')
+            self.helper(plan)
+            save(self.dir/'config.json',json.dumps(obj,indent=2))
+            content=unit_text(self.role,self.root,mem,isinstance(plan,dict))
+            save(self.unit,content,0o644)
+            save(self.dir/'unit.sha',digest(content.encode()))
+            run('systemctl','daemon-reload')
+            self.sysunit('start')
+            port=USER_PORT if self.is_entry else LINK
+            for _ in range(32):
+                if self.count('sport',port,True):
+                    return True
+                time.sleep(.25)
+            raise RuntimeError('No listener after mode switch')
+        except BaseException:
+            self.restore()
+            raise
+
+    def helper(self,plan):
+        if not self.is_entry:
+            return
+        script=self.root/'pool.py'
+        checksum=self.dir/'pool.sha'
+        if isinstance(plan,dict):
+            content=Path(__file__).read_bytes()
+            save(script,content,0o644)
+            save(checksum,digest(content))
+        else:
+            script.unlink(missing_ok=True)
+            checksum.unlink(missing_ok=True)
+
+    def restore(self):
+        if self.before is not None:
+            files,was_running=self.before
+            self.sysunit('stop',check=False)
+            for path,data in files.items():
+                if data is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    save(path,data,0o644 if path.parent!=self.dir else 0o600)
+            run('systemctl','daemon-reload')
+            if was_running:
+                self.sysunit('start')
+            self.before=None
+        return True
+
+    def finish_mode(self):
+        require(self.pid()>0 and self.before is not None,'No pending update')
+        self.before=None
+        return True
+
+    def pool_state(self):
+        if not self.is_entry or not (self.dir/'pool.sha').exists():
+            return {}
+        try:
+            path=Path('/run')/SERVICE.removesuffix('.service')/'pool.json'
+            if path.is_symlink() or not path.is_file() or path.stat().st_size>32768 or time.time()-path.stat().st_mtime>10:
+                return {}
+            state=json.loads(path.read_text())
+            if state['pid']==self.pid():
+                return state
+        except (OSError,ValueError,KeyError):
+            pass
+        return {}
 
     def status(self):
         self.verify_host()
@@ -382,6 +884,14 @@ class Host:
         state['available_MiB']=avail()
         cfg=json.loads((self.dir/'config.json').read_text())
         state['stream_limit']=cfg['mux']['max_streams']
+        if self.is_entry:
+            state['mode']='multi' if 'pool_v1' in cfg else 'single'
+            if 'pool_v1' in cfg:
+                s=self.pool_state()
+                state['plan']=cfg['pool_v1']
+                state['pool']={k:v for k,v in s.items() if k!='links'}
+                state['per_link_load']=[l['active'] for l in s.get('links',[])]
+                state['user_tcp']=s.get('active','unavailable')
         state['default_cc']=Path('/proc/sys/net/ipv4/tcp_congestion_control').read_text().strip()
         state['last_lines']=self.logs()
         return state
@@ -413,7 +923,9 @@ class Host:
         return 'removed'
 
     def clean_files(self):
-        for name in ('config.json','unit.sha','ssh','owner'):
+        if self.is_entry:
+            (self.root/'pool.py').unlink(missing_ok=True)
+        for name in ('config.json','unit.sha','ssh','owner','pool.sha'):
             (self.dir/name).unlink(missing_ok=True)
         (self.root/'tlswrapper').unlink(missing_ok=True)
         for folder in (self.dir,self.root):
@@ -421,6 +933,7 @@ class Host:
                 folder.rmdir()
 
     def rollback(self):
+        self.restore()
         if self.test_stop is not None:
             self.test_stop.set()
         if self.created:
@@ -464,7 +977,7 @@ def rpc():
     signal.signal(signal.SIGHUP,interrupted)
     signal.signal(signal.SIGTERM,interrupted)
     os.umask(0o077)
-    allowed={'preflight','launch','endtest','observed','status','action','commit','remove','logs','owned'}
+    allowed={'convert','migration_info','restore','finish_mode','preflight','launch','endtest','observed','status','action','commit','remove','logs','owned'}
     host=None
     data=None
     try:
@@ -473,7 +986,7 @@ def rpc():
             try:
                 name,args=json.loads(line)
                 if name=='select':
-                    require(not host or not host.created,'Another port is pending')
+                    require(not host or (not host.created and host.before is None),'Another port is pending')
                     select(args)
                     host=Host('exit')
                     host.verify_host()
@@ -625,11 +1138,39 @@ def plan(ir,de,ports,first,ssh,existing):
     return result
 
 
-def deploy(local,other,a,b,services):
-    share=max(128,min(a['ram'],b['ram'])//services)
-    cap=choose_limit(share)
+def allocate_profile(a,b,services,multi=True):
+    share=min(a['ram'],b['ram'])//max(1,services)
+    require(share>=160, 'Low RAM per port. Review existing services.')
+    cap=pool_plan(share,min(a['cpu'],b['cpu'])) if multi else choose_limit(share)
     mem=max(96,min(2048,share//2))
-    say(f'TCP {USER_PORT} | link {LINK} | stream setting {cap} | Go memory target {mem} MiB')
+    if multi:
+        say(f"TCP {USER_PORT} | link {LINK} | auto {cap['min_links']}-{cap['max_links']} TLS links | ceiling {cap['limit']} | {cap['per_link']} per link")
+    else:
+        say(f'TCP {USER_PORT} | single TLS link | stream limit {cap}')
+    return cap,mem
+
+def migrate(local,other,services,multi):
+    a=local.migration_info()
+    b=other.request('migration_info')
+    cap,mem=allocate_profile(a,b,services,multi)
+    try:
+        other.request('convert',cap,mem)
+        local.convert(cap,mem)
+        prove_backend(local,other)
+        require(local.pid()>0,'Entry stopped')
+        other.request('finish_mode')
+        local.finish_mode()
+    except BaseException:
+        say('Mode change failed. Trying to restore both sides. Verify status before retrying.')
+        try:
+            other.request('restore')
+        finally:
+            local.restore()
+        raise
+    say('READY',USER_PORT,'multi' if multi else 'single')
+
+def deploy(local,other,a,b,services):
+    cap,mem=allocate_profile(a,b,services)
     try:
         peer=local.stage(binary(a['arch']),cap,mem)
         packet=None if other.uploaded else encode(binary(b['arch']))
@@ -698,6 +1239,9 @@ def execute(action,records):
                 if action=='install':
                     deploy(local,other,local.preflight(),other.request('preflight'),services)
                     continue
+                if action in ('multi','single'):
+                    migrate(local,other,len(active),action=='multi')
+                    continue
                 if action=='remove':
                     other.request('remove')
                     local.remove()
@@ -721,7 +1265,9 @@ if __name__=='__peer__':
     with locked():
         rpc()
 elif __name__=='__main__':
-    if sys.argv[1:]==['verify']:
+    if len(sys.argv)==5 and sys.argv[1]=='_pool':
+        run_pool(*sys.argv[2:])
+    elif sys.argv[1:]==['verify']:
         for arch in HASHES:
             say(arch,digest(binary(arch)))
     else:

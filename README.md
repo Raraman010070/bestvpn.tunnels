@@ -1,113 +1,127 @@
-# bestvpn.tunnels · v3.0
+# bestvpn.tunnels · v3.3 beta
 
-منوی نصب و مدیریت دو تونل TCP برای Xray. فقط روی **سرور ورودی ایران** اجرا کن. منو سمت خارج را با SSH مدیریت می‌کند. سرور خارج به دانلود از GitHub نیاز ندارد.
+Three TCP tunnel managers in one English menu. Run all three installers on the
+**Iran entry server**, not the exit server. The exit needs SSH access from Iran
+during installation and paired management, but does not need to download the
+package from GitHub.
 
-| منو | برنامه | ارتباط بین دو سرور |
-| --- | --- | --- |
-| 🔴 **۱** | **TCP Pilot 2.2** | برای هر اتصال کاربر یک اتصال TLS اختصاصی، با فهرست مشترک اتصال‌های آماده |
-| 🟢 **۲** | **TLSWrapper 4.1.1** | انتقال چند جریان TCP روی h2mux با TLS دوطرفه، یک سرویس مستقل برای هر پورت |
+| Menu | Tunnel | Install on | Data-link initiator |
+| --- | --- | --- | --- |
+| 1 (red) | TCP Pilot 2.3-beta | Iran | Iran → exit |
+| 2 (green) | TLSWrapper 4.1.1 Multi-link | Iran | Iran → exit |
+| 3 (blue) | Atlax Multi-Link Reverse 0.2-beta | Iran | Exit → Iran |
 
-## شروع سریع
+Enable the relevant TCP inbounds in Xray on the exit first. The user-facing
+port number must be identical on Iran and Xray. The separate inter-server port
+is not part of the user profile. Configure firewalls explicitly; keep SSH
+accessible from your administration network. Do not expose private keys.
 
-قبل از نصب، پورت‌های TCP کاربر را در پنل سنایی روی سرور خارج فعال کن. هر دو سمت باید یک شماره پورت برای کاربر داشته باشند. مثلاً اگر پورت سنایی ۲۰۰۰۱ است، در پروفایل کاربر هم آدرس ایران و پورت ۲۰۰۰۱ را بگذار. پورت ارتباط بین سرورها را در پروفایل کاربر وارد نکن.
+## Installation
 
-### نصب آنلاین یا به‌روزرسانی منو
+Linux with systemd, Python 3.10+, OpenSSH client on Iran and server on exit,
+and OpenSSL. Run as root. The full offline package includes its tunnel binaries;
+no apt or unzip installation is performed by the launcher. TLSWrapper retains
+its existing platform requirements; Atlax includes Linux amd64 and arm64.
 
-در ترمینال سرور ایران با حساب root و Bash اجرا کن.
-
+Online:
 ```bash
-bash <(curl -fsSL 'https://raw.githubusercontent.com/Raraman010070/bestvpn.tunnels/main/install.sh?v=3.0')
+bash <(curl -fsSL https://raw.githubusercontent.com/Raraman010070/bestvpn.tunnels/main/install.sh)
 ```
 
-این دستور فایل‌های منو را جایگزین می‌کند. تونل فعال فقط پس از انتخاب عملیات در منو تغییر می‌کند. برای دفعات بعد دستور زیر کافی است.
+Offline: transfer the offline ZIP to `/root/` on Iran with WinSCP (do not
+extract it). Then run:
+```bash
+python3 -I /root/bestvpn.tunnels-v3.3-beta.zip
+```
 
+Add `verify` to that command to check bundled file checksums without
+installing. The launcher installs/updates the menu, not the running services.
+For subsequent management:
 ```bash
 bestvpn.tunnels
 ```
 
-### نصب آفلاین با WinSCP
+* New Atlax pair: select 3, then 1, enter Iran and exit IPv4 addresses,
+  the same TCP user ports (comma-separated or ranges), SSH port and reverse
+  link TCP port (default 24685). Confirm. Enter SSH credentials only in the
+  terminal after verifying the SSH host key.
+* Existing recognized Atlax 0.1 installation: choose 3, then 5
+  (`Upgrade / Auto capacity`). This keeps the addresses, user ports and
+  certificates and updates both endpoints. **Run during a maintenance
+  window. Both services restart and current connections close.** If the
+  upgrade fails, inspect both services; restoration is best effort, and a
+  partially upgraded pair may need the upgrade rerun. The new wire revision
+  requires both endpoints to use the new binary.
+* Atlax management: 1 status, 2 add ports, 3 remove ports, 4 restart,
+  5 upgrade or recalculate capacity, 6 manual capacity, 7 start, 8 stop,
+  9 recent local logs, 10 uninstall. Restart and reconfiguration interrupt
+  active streams. Uninstall removes recognized Atlax services, executable,
+  configuration and keys, keeps Xray and the other tunnels untouched, and
+  leaves firewall rules/account for administrator review.
+* TCP Pilot: select 1 for installation, upgrade or management. The bundled
+  2.3-beta uses internal parallel workers on multi-core machines, automatic
+  connection budgeting and up to five streams per TLS link. It is an
+  experimental version; choose a lower stream width if necessary.
+* TLSWrapper: select 2 for installation and management. Existing known
+  single-link installations can switch to multi-link under option 9.
+  Option 10 switches back to single-link. See the retained v3.2 documentation.
 
-فایل آمادهٔ `bestvpn.tunnels-v3.zip` را بدون استخراج، در حالت Binary داخل پوشهٔ `/root/` سرور ایران بگذار. نیاز به اجرای chmod یا unzip نداری. دستور اول برای بررسی اختیاری فایل و دستور دوم برای نصب و باز کردن منو است.
+The management operation and data traffic are separate for Atlax:
+Iran SSH → exit to deploy/manage; exit → Iran reverse mTLS links for data.
+The exit agent can connect only to configured loopback Xray TCP ports.
+Allow the reverse link port on Iran only from the actual exit IP, and
+allow user-facing TCP ports on Iran for your clients. Provider firewalls
+are not edited automatically. Host UFW, if active, receives scoped rules.
 
-```bash
-python3 -I /root/bestvpn.tunnels-v3.zip verify
-python3 -I /root/bestvpn.tunnels-v3.zip
-```
+## Atlax capacity
 
-راه دیگر این است که روی کامپیوتر از بخش Code گزینهٔ Download ZIP را بزنی، فایل را استخراج کنی و همهٔ فایل‌های داخل پوشهٔ پروژه را به یک پوشه در ایران منتقل کنی. در همان پوشه `bash install.sh` بزن. برای ساخت ZIP قابل اجرا از کپی محلی مخزن، در ریشهٔ پروژه این دستور را اجرا کن.
+Atlax Multi-Link Reverse is an experimental Go implementation derived from
+Atlax, **not an official upstream release**. It uses authenticated TLS links
+with independent stream flow control, distributes new streams across ready
+links and replaces broken links. It requests BBR on the outer TCP sockets,
+with system congestion-control fallback where unsupported. It does not
+automatically change the global TCP congestion-control policy.
 
-```bash
-python3 -m zipfile -c bestvpn.tunnels-v3.zip __main__.py install.sh bestvpn.tunnels tcp-pilot.py tlswrapper.py tlswrapper-v4.1.1.bundle README.md
-```
+The automatic configuration uses the lower total/available RAM readings of
+the two hosts at installation or capacity recalculation. Thresholds below
+are in MiB. The listed ceilings are total simultaneous TCP streams across
+all user ports, not a count of VPN users.
 
-آفلاین یعنی تمام فایل‌های نصب همراه بسته‌اند. ارتباط SSH از ورودی به خروجی و مسیر TCP بین دو سرور همچنان لازم است. بررسی SHA-256 فقط ناسازگاری فایل‌ها با نصاب را پیدا می‌کند. خود نصاب را از منبع قابل اعتماد بگیر.
+| Minimum total RAM | Minimum available RAM | Links × streams | Ceiling |
+| ---: | ---: | ---: | ---: |
+| 14,000 | 8,000 | 256 × 128 | 32,768 |
+| 7,000 | 3,500 | 192 × 128 | 24,576 |
+| 3,500 | 1,800 | 128 × 128 | 16,384 |
+| 1,800 | 850 | 80 × 128 | 10,240 |
+| 850 | 350 | 32 × 96 | 3,072 |
+| smaller | 200 | 16 × 64 | 1,024 |
 
-## اولین اجرا
+The installer chooses the highest eligible tier, or refuses below 200 MiB
+available. Manual ceilings cannot exceed 32,768 streams. A runtime memory
+headroom guard on each endpoint pauses new streams under memory pressure
+and allows them again when headroom recovers. It does not evict existing
+streams or guarantee that their memory usage cannot rise. Go's scheduler
+uses available CPUs rather than assuming a fixed machine core count.
+The configured number of links stays fixed until recalculation.
 
-۱. از منوی اصلی عدد ۱ یا ۲ را انتخاب کن. روی نصب تازه، در صفحهٔ بعد گزینهٔ ۱ نصب است.
+Local Linux amd64 test: 12,000 simultaneous echo connections across 128 links;
+8 additional 2 MiB exchanges; removal of one link interrupted 94 streams,
+while 11,906 continued and the pool recovered to 128. See ATLAX-TESTS.txt.
+This is not a WAN/video throughput or Xray-production benchmark; it does not
+establish that 32,768 streams can all carry heavy traffic. Existing broken
+streams must reconnect. All links share the same underlying network path.
+No tunnel can provide connectivity during a complete loss of that path.
+ARM64 is cross-built but not runtime-tested. Test a real VPN profile and
+peak-hour traffic before moving production users.
 
-۲. IPv4 ایران و خارج را وارد کن. پورت SSH خارج به طور پیش‌فرض ۲۲ است. برای چند پورت از فهرست یا بازه مثل `20001,20003-20006` استفاده کن. هر دو منو ارقام فارسی را هم می‌پذیرند.
+Status: compare active/peak, links_ready, capacity_ready, memory_paused,
+memory_rejected, saturated, and link_errors over time. An increase in the
+configured ceiling alone cannot fix CPU, bandwidth, packet loss or Xray
+bottlenecks. Use the capacity tier appropriate for the weaker host.
 
-۳. پورت بین سرورها را روی سرور خارج فقط برای IP ورودی مجاز کن. TCP Pilot به صورت پیش‌فرض از ۲۴۶۸۲ و TLSWrapper از ۲۴۶۸۴ به بعد استفاده می‌کنند. در گزینهٔ دوم، قبل از تأیید فهرست پورت‌های ارتباطی را می‌بینی. اگر پورتی در اختیار سرویس دیگری است، شروع بازه را تغییر بده. فایروال و پنل به طور خودکار تغییر نمی‌کنند.
+## Source and build
 
-۴. تأیید را با `y` انجام بده. هنگام اولین اتصال، اثر انگشت SSH را با کنسول سرور خارج تطبیق بده. رمز را فقط در ترمینال SSH وارد کن. بعد از `READY` پروفایل خودت را روی گوشی امتحان کن.
-
-**تداخل پورت** — دو تونل نمی‌توانند هم‌زمان روی یک IP و یک پورت کاربر گوش کنند. برای مقایسه، یک ورودی مستقل دیگر در Xray بساز و همان شماره را به تونل دوم بده. هر تونل روی یک سرور ورودی، یک جفت سرور را مدیریت می‌کند.
-
-## ارتقای TCP Pilot روی نصب قدیمی
-
-در ساعات خلوت وارد گزینهٔ **۱** شو. اگر نسخهٔ اصلی ۲٫۰ یا ۲٫۱ را داری، گزینهٔ **۱ – Upgrade to 2.2** را انتخاب کن و با `y` تأیید کن. **هر دو سرویس ری‌استارت می‌شوند و اتصال‌های باز قطع می‌شوند.** پورت‌ها، کلیدها و تنظیمات جفت حفظ می‌شوند. سقف خودکار از مقدار قبلی پایین‌تر نمی‌رود. فایل‌های قبلی در `/etc/tcp-pilot/` با پسوند `.bak` نگه‌داری می‌شوند. در صورت خطای راه‌اندازی، برنامه برای برگرداندن نسخهٔ قبلی تلاش می‌کند. بعد از قطع SSH وضعیت هر دو سمت را بررسی کن.
-
-افزونهٔ شناخته‌شدهٔ `pilot-workers.py` نسخهٔ ۲٫۱ خودکار منتقل می‌شود. نصب دستی افزونه یا اجرای دوبارهٔ آن لازم نیست. اگر فایل سرویس، افزونه یا کد نصب قبلی دستکاری شده، ارتقای خودکار متوقف می‌شود.
-
-### ظرفیت و پردازنده
-
-ورودی در هر بار راه‌اندازی تعداد هسته‌های در دسترس، سهم پردازنده در cgroup v2، رم قابل استفاده و اندازهٔ فهرست اتصال‌های آماده را بررسی می‌کند. در شرایط معمول یک هسته با یک پردازش کار می‌کند، ۲ تا ۴ هسته با ۲ پردازش، ۵ یا ۶ هسته با ۳ پردازش و از ۷ هسته به بالا حداکثر با ۴ پردازش. کمبود رم یا کوچک بودن فهرست اتصال‌های آماده می‌تواند این تعداد را کم کند. سمت خارج در TCP Pilot تک‌پردازشی است.
-
-سقف از ۱۶۰ تا ۴۰۹۶ **اتصال هم‌زمان** بین همهٔ پورت‌ها و پردازش‌های ورودی مشترک است. هر کاربر می‌تواند چندین اتصال باز کند. نصب تازه بر اساس منابع دو طرف مقدار اولیه را انتخاب می‌کند. این عدد برآورد است و سرعت یا پایداری را تضمین نمی‌کند. برای تصمیم‌گیری در ساعات اوج، وضعیت را دو بار با فاصلهٔ زمانی ببین. افزایش `busy` از رد اتصال‌های تازه خبر می‌دهد. قبل از افزایش سقف، رم و CPU هر دو سمت، `open_sockets`، `worker_restarts` و `dispatch_errors` را بررسی کن.
-
-TCP Pilot برای سوکت‌های بین دو سرور BBR را درخواست می‌کند و الگوریتم واقعی آخرین اتصال را در وضعیت نشان می‌دهد. sysctl سیستم تغییر نمی‌کند. مقدار پیش‌فرض اتصال آماده ۸ است و بین پردازش‌ها تقسیم می‌شود. هر نشست عادی پس از حدود ۱۵ دقیقه بی‌کاری بسته می‌شود.
-
-## مدیریت در منوی هر تونل
-
-| شماره | TCP Pilot | TLSWrapper |
-| --- | --- | --- |
-| ۱ | وضعیت و آمار ورودی | وضعیت و گزارش دو سمت |
-| ۲ | افزودن پورت | افزودن پورت |
-| ۳ | حذف پورت | حذف پورت و سرویس همان پورت |
-| ۴ | ری‌استارت دو سمت | ری‌استارت پورت‌های منتخب یا همه |
-| ۵ | بررسی لینک و پورت‌های Xray | شروع |
-| ۶ | تغییر زندهٔ سقف اتصال | توقف |
-| ۷ | گزارش ورودی | شروع و فعال‌سازی پس از بوت |
-| ۸ | شروع | حذف کامل TLSWrapper |
-| ۹ | توقف | — |
-| ۱۰ | همسان‌سازی فهرست خروجی با ورودی | — |
-| ۱۱ | حذف کامل TCP Pilot | — |
-| ۰ | بازگشت | بازگشت |
-
-- در TCP Pilot تغییر پورت‌ها به صورت زنده انجام می‌شود. حذف یک پورت پذیرش اتصال جدید را متوقف می‌کند. برای حذف آخرین پورت گزینهٔ حذف کامل را انتخاب کن.
-- در TLSWrapper هر پورت سرویس، کلید و پورت ارتباطی جدا دارد. نصب چند پورت به ترتیب انجام می‌شود. در صورت خطا، پورت‌های قبلی که `READY` شده‌اند باقی می‌مانند. حذف پورت فقط سرویس همان پورت را در دو سمت پاک می‌کند. برای حذف باید `REMOVE` تایپ کنی.
-- هنگام نصب TLSWrapper یک تست موقت با دادهٔ تصادفی روی مقصد محلی اجرا می‌شود. سپس اتصال TCP به پورت واقعی بررسی می‌شود. تست احراز هویت کاربر یا پخش ویدئو با خود پروفایل انجام می‌شود.
-- نصب جدید هر دو تونل شروع خودکار دارد. برای نصب‌های آزمایشی قبلی TLSWrapper با شناسهٔ سازگار از گزینهٔ ۷ استفاده کن. توقف موقت به‌تنهایی شروع بعد از راه‌اندازی مجدد سرور را غیرفعال نمی‌کند.
-- حذف کامل تونل، کلیدها و سرویس‌های همان تونل را پاک می‌کند. منو، پنل و تونل دیگر باقی می‌مانند.
-
-## پیش‌نیازها و نگهداری
-
-- هر دو سرور به Linux، systemd نسخهٔ ۲۴۹ به بالا، Python 3.10+ در `/usr/bin/python3`، OpenSSL 3، iproute2 و ساعت درست نیاز دارند. محیط هدف Ubuntu 22.04 و 24.04 است. نسخهٔ آنلاین به curl هم نیاز دارد. نصاب apt اجرا نمی‌کند.
-- هر IP باید روی خود سرور تنظیم شده باشد. روی ایران پورت کاربر باید آزاد باشد. سمت خارج در خروجی `ss -ltnp` باید Xray روی همان پورت دیده شود و اتصال به `127.0.0.1` را قبول کند. فقط پورت ورودی کاربران را انتخاب کن. هرگز پورت مدیریتی یا API را منتشر نکن.
-- ارتباط بین دو سرور از TLS با احراز هویت دوطرفه استفاده می‌کند. کلید خصوصی هر طرف روی همان میزبان ساخته می‌شود. **اعتبار گواهی‌های جدید ۳۶۵ روز است.** تمدید خودکار وجود ندارد. پیش از انقضا برای تعویض گواهی‌ها یا نصب مجدد برنامه‌ریزی کن. ارتقا تاریخ انقضای قبلی را تغییر نمی‌دهد.
-- بخش بین کاربر و ایران تابع امنیت پروفایل خود کاربر است. تونل به این بخش رمزنگاری اضافه نمی‌کند. از پورت TCP استفاده کن. در TCP Pilot برنامهٔ کاربر باید ابتدا داده بفرستد. اتصال قطع‌شده از همان نقطه از سر گرفته نمی‌شود.
-- دستور منو در `/usr/local/bin/bestvpn.tunnels` قرار دارد. موتورهای تأییدشده در `/usr/local/lib/bestvpn.tunnels/` نصب می‌شوند. مسیرهای `/etc/tcp-pilot/` و `/opt/tw-trial-PORT/private/` حاوی کلید خصوصی‌اند. آن‌ها را در گیت‌هاب یا چت منتشر نکن.
-
-## TLSWrapper build
-
-The bundled [TLSWrapper v4.1.1](https://github.com/hexian000/tlswrapper/tree/v4.1.1) executables are built from the upstream Go module. The ZIP-format file `tlswrapper-v4.1.1.bundle` contains Linux amd64 and arm64 binaries, build metadata, licenses and notices. Only TCP h2mux is configured. The management API is disabled. Upstream module digest is `h1:NBC86rPhioM6Ex4Qe18I5qj6MjdLXIvlx8/5c9tv77I=`.
-
-Build with Go 1.27.5. Run separately for each architecture.
-
-```bash
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GOTOOLCHAIN=local GOSUMDB=sum.golang.org GOPROXY=https://proxy.golang.org \
-go install -trimpath -ldflags '-s -w -X github.com/hexian000/tlswrapper/v4.Version=v4.1.1' github.com/hexian000/tlswrapper/v4/cmd/tlswrapper@v4.1.1
-```
-
-For arm64 set `GOARCH=arm64`. To verify the distributed files locally, use `bash install.sh verify`. To install the management command without opening the menu, use `bash install.sh --no-menu`.
+Atlax derivative source, installer, test harness and upstream licensing
+are included in `atlax-multi-source.tar.gz`. See its NOTICE and BUILD.md.
+The upstream source commit is 24481c5d26cef241ed0d4d3cb1470b9f6756f2c5.
+The new transport wire format is incompatible with the stock Atlax agent/relay.

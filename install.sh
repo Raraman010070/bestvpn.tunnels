@@ -8,12 +8,13 @@ main() {
         return 1
     fi
     local name=bestvpn.tunnels
-    local base='https://raw.githubusercontent.com/Raraman010070/bestvpn.tunnels/main'
-    local script_hash=8ce1da08b4a5d6ad0fc38cd894b4a77fa9869c7b92a33e3e088285f4771f2467
-    local pilot_hash=86f17ff28777978d57b8054808254f9fa21938dc8de815d888b70cecce88af18
-    local tw_hash=6533e5a013116f629ae9cb8a514fe7bd210e90fed6333ad8d860615c0263d92b
+    local script_hash=871d0c747ba066ab82cc65f85423e4bb8670adaf41620e089be3ab8616532655
+    local pilot_hash=90084870fdb80716815b94e97a8d28db533c61a159e534507d8f1f9464f9e7d4
+    local tw_hash=43a760564bef136376a726b4cc9cc79938b129cee1f3c08ced459784979ed48c
     local package_hash=4e2886c6a30530a958290d00b13f18abf8fc8af977a65d3a341bae79a56ae7fc
     local bundle=tlswrapper-v4.1.1.bundle
+    local atlax_bundle=atlax-multi.bundle
+    local atlax_hash=d98849c448ce8e361c941af034e491ef4c35c0158f9df2aec28b83b4525fc1da
     local prefix=/usr/local
     local bin="$prefix/bin/$name" lib="$prefix/lib/$name"
     local here='' f tool
@@ -31,18 +32,19 @@ main() {
     umask 077
     tmp=$(mktemp -d)
     stage=''
-    trap 'rm -f -- "$tmp/bestvpn.tunnels" "$tmp/tcp-pilot.py" "$tmp/tlswrapper.py" "$tmp/tlswrapper-v4.1.1.bundle"; rmdir -- "$tmp"; if [[ -n $stage ]]; then rm -f -- "$stage"; fi' EXIT
-    for f in "$name" tcp-pilot.py tlswrapper.py "$bundle"; do
+    trap 'rm -f -- "$tmp/bestvpn.tunnels" "$tmp/tcp-pilot.py" "$tmp/tlswrapper.py" "$tmp/tlswrapper-v4.1.1.bundle" "$tmp/atlax-multi.bundle"; rmdir -- "$tmp"; if [[ -n $stage ]]; then rm -f -- "$stage"; fi' EXIT
+    for f in "$name" tcp-pilot.py tlswrapper.py "$bundle" "$atlax_bundle"; do
         if [[ -n $here && -f $here/tcp-pilot.py ]]; then
             cp -- "$here/$f" "$tmp/$f"
         else
-            curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 \
-                --max-time 240 --retry 2 "$base/$f?v=${script_hash:0:16}" -o "$tmp/$f"
+            command -v curl >/dev/null || { echo 'Missing curl; use the offline ZIP.' >&2; return 1; }
+            curl --proto '=https' --tlsv1.2 -fsSL --retry 2 "https://raw.githubusercontent.com/Raraman010070/bestvpn.tunnels/main/$f" -o "$tmp/$f"
         fi
     done
-    (cd "$tmp" && printf '%s  %s\n' "$pilot_hash" tcp-pilot.py "$script_hash" "$name" "$tw_hash" tlswrapper.py "$package_hash" "$bundle" | sha256sum --check)
+    (cd "$tmp" && printf '%s  %s\n' "$pilot_hash" tcp-pilot.py "$script_hash" "$name" "$tw_hash" tlswrapper.py "$package_hash" "$bundle" "$atlax_hash" "$atlax_bundle" | sha256sum --check)
     if [[ "${1:-}" == verify ]]; then
         /usr/bin/python3 -I "$tmp/tlswrapper.py" verify
+        /usr/bin/python3 -I "$tmp/$atlax_bundle" verify
         return 0
     fi
     if [[ ! -d $prefix/bin ]]; then install -d -m 755 "$prefix/bin"; fi
@@ -60,11 +62,14 @@ main() {
     stage=$(mktemp "$lib/.bundle.XXXXXX")
     install -m 644 "$tmp/$bundle" "$stage"
     mv -fT -- "$stage" "$lib/$package_hash.bundle"
+    stage=$(mktemp "$lib/.atlax.XXXXXX")
+    install -m 644 "$tmp/$atlax_bundle" "$stage"
+    mv -fT -- "$stage" "$lib/$atlax_hash.atlax.zip"
     stage=$(mktemp "$prefix/bin/.bestvpn.XXXXXX")
     install -m 755 "$tmp/$name" "$stage"
     mv -fT -- "$stage" "$bin"
     stage=''
-    echo "bestvpn.tunnels v3.0 installed. Open with: $name"
+    echo "bestvpn.tunnels v3.3 beta installed. Open with: $name"
     echo "Services only change after selecting an operation." 
     case "${1:-}" in
         --no-menu) return 0 ;;

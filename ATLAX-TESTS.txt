@@ -1,0 +1,23 @@
+/tmp/atlax-multi-test-psghnv61
+READY 128 links
+PASS unauthenticated TLS refused
+PASS 1000 short connections; active zero on both
+holding 200
+holding 1200
+holding 2200
+holding 3200
+holding 4200
+holding 5200
+holding 6200
+holding 7200
+holding 8200
+holding 9200
+holding 10200
+holding 11200
+PASS simultaneous 12000 active 12000 per-lane min/max 93 94
+RSS 14 VmRSS:	  256416 kB
+RSS 21 VmRSS:	  268660 kB
+PASS 8 x 2MiB half-close integrity under load
+PASS one link cut: lost 94 survived 11906 reconnected 128
+PASS 1000 more connections after recovery; active zero
+FINAL {'active': 0, 'auth_failures': 1, 'bytes_in': 17606208, 'bytes_out': 17606208, 'capacity_configured': 16384, 'capacity_ready': 16384, 'cc_fallback': 0, 'cc_requested': '', 'cc_set_ok': 0, 'failed': 0, 'link_errors': 1, 'links_configured': 128, 'links_established_total': 129, 'links_ready': 128, 'memory_available_mib': 8412, 'memory_paused': False, 'memory_rejected': 0, 'opened': 14008, 'peak': 12008, 'ports': [39790, 39791], 'resets': 0, 'role': 'relay', 'saturated': 0, 'streams_per_link': 128, 'version': 'atlax-multi-reverse 0.2-beta (wire 2)'}

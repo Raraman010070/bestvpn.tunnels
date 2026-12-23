@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""TCP Pilot 2.2 | Multiple TCP ports over dedicated, mutually authenticated TLS links.
+"""TCP Pilot 2.3-beta | Multiplexed or dedicated mutually authenticated TLS links.
 
 Run install on the entry host. Supply addresses and --ports or answer the
 prompts. Use a list like 18001,18002,18003,20000-20004. Each user TCP
 port has the same number on both hosts. There is no port translation.
 
-Use list, add, remove-ports, status, probe, capacity, upgrade or remove on the entry host.
+Use list, add, remove-ports, status, probe, capacity, streams, upgrade or remove on the entry host.
 Only the inter-server link has added TLS. See README.md for requirements.
 """
 
@@ -43,7 +43,8 @@ MAX_RECORD = 65536
 CONTROL = 'control.sock'
 DNS = 'relay.tcp-pilot.internal'
 CHUNK = 32768
-VERSION = '2.2'
+VERSION = '2.3-beta'
+ORIGINAL_22 = '86f17ff28777978d57b8054808254f9fa21938dc8de815d888b70cecce88af18'
 ORIGINAL_21 = 'cf330458ba348f05ad334bfb8bc0d30d3985556ff7e5d3dfbfd6369bb28df4e5'
 HELPER_HASH = '4a07317da56370e889d375d8f15c67c16814f2f527545ac66b1167262be42ba5'
 DROP = UNIT.parent / 'tcp-pilot.service.d/55-pilot-workers.conf'
@@ -64,16 +65,18 @@ def number(value):
 
 def capacity(value):
     n = number(value)
-    if not 160 <= n <= 4096:
-        raise ValueError('Choose a total limit between 160 and 4096')
+    if not 160 <= n <= 8192:
+        raise ValueError('Choose a total limit between 160 and 8192')
     return n
 
 
-def resources():
+def resources(with_total=False):
     """Use CPU affinity, host RAM and visible cgroup v2 ceilings."""
     cpu = len(os.sched_getaffinity(0))
     ram = next((int(line.split()[1]) // 1024 for line in Path('/proc/meminfo').read_text().splitlines()
                 if line.startswith('MemAvailable:')), 0)
+    total = next((int(l.split()[1])//1024 for l in Path('/proc/meminfo').read_text().splitlines()
+                  if l.startswith('MemTotal:')),1024)
     root = Path('/sys/fs/cgroup')
     with contextlib.suppress(OSError, StopIteration):
         rel = next(x[3:] for x in Path('/proc/self/cgroup').read_text().splitlines() if x.startswith('0::'))
@@ -84,12 +87,14 @@ def resources():
                     quota, period = (group/'cpu.max').read_text().split()
                     cpu = min(cpu, max(1, int(quota)//int(period)))
                 with contextlib.suppress(OSError, ValueError):
-                    free = int((group/'memory.max').read_text()) - int((group/'memory.current').read_text())
+                    limit = int((group/'memory.max').read_text())
+                    total = min(total, limit//1048576)
+                    free = limit - int((group/'memory.current').read_text())
                     ram = min(ram, max(0, free//1048576))
                 if group == root:
                     break
                 group = group.parent
-    return cpu, ram
+    return (cpu, ram, total) if with_total else (cpu, ram)
 
 
 def worker_count(pool):
@@ -100,12 +105,8 @@ def worker_count(pool):
 
 
 def suggested_limit():
-    # Heuristic starting tiers. A single shared cap across ports and workers.
-    cpu, ram = resources()
-    by_cpu = 768 if cpu == 1 else 1536 if cpu == 2 else 2048 if cpu == 3 else 4096
-    by_ram = next(n for threshold,n in [(5120,4096),(3584,3072),(2560,2048),(1536,1280),
-                                        (1024,768),(512,384),(256,256),(0,160)] if ram >= threshold)
-    return min(by_cpu, by_ram)
+    # Hard guard. Admission dynamically computes a lower budget on each host.
+    return 8192
 
 
 def select_limit(request):
@@ -148,10 +149,12 @@ def validated(ports, link):
 
 
 def describe(cfg):
+    if cfg.get('role')=='entry':
+        log(f"Streams per TLS: {cfg.get('streams_per_tls',1)} | Auto capacity: {cfg.get('auto_capacity',False)}")
     log(f"Link {cfg['ir']} -> {cfg['de']}:{cfg['link']} | shared pool {cfg['pool']}")
     log("User ports (same on both hosts): "+','.join(map(str, cfg['ports'])))
     if cfg.get('max_active') is not None:
-        log(f"Total entry session limit: {cfg['max_active']}")
+        log(f"Connection ceiling: {cfg['max_active']}")
 
 def tls_context(server, folder):
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER if server else ssl.PROTOCOL_TLS_CLIENT)
@@ -241,6 +244,375 @@ async def relay(plain, tls, stats, durations=None, started=None):
             t.cancel()
         await a.gather(*tasks, return_exceptions=True)
 
+class Admission:
+    """One local budget shared by the entry workers or exit backends.
+
+    No advance slot allocation. Recompute the room for *new* connections
+    every second. Never evict existing users when this number decreases.
+    """
+    def __init__(self, cfg):
+        self.automatic = cfg.get('auto_capacity',True)
+        self.available = 0
+        self.lag_ms = 0
+        self.slow_ticks = 0
+        self.last = clock()
+        self.limit = 0
+        self.reason = ''
+        self.tick(0,capacity(cfg.get('max_active',8192)))
+
+    def tick(self, used, ceiling):
+        now = clock()
+        late = max(0,now-self.last-1)
+        self.lag_ms = round(late*1000)
+        self.slow_ticks = min(3,self.slow_ticks+1) if late>.35 else 0
+        self.last = now
+        self.limit = ceiling
+        self.reason = 'ceiling' if self.automatic else 'manual'
+        if not self.automatic:
+            return
+        cpu,self.available,total = resources(with_total=True)
+        # Leave RAM for the OS, panel and other services. Treat each
+        # additional connection as a 1.5 MiB allowance, then sample again.
+        reserve = min(512,max(96,total//8))
+        extra = max(0,(self.available-reserve)*2//3)
+        bounds = [(cpu*2048,'cpu_budget'),(used+extra,'memory')]
+        # A single pause (for example cyclic GC) should not shed a whole
+        # burst of clients. Throttle only on consecutive slow samples.
+        if self.slow_ticks>=2:
+            bounds.append((used+128,'event_loop'))
+        for value,reason in bounds:
+            if value<self.limit:
+                self.limit,self.reason = value,reason
+
+    def info(self):
+        return dict(auto_capacity=self.automatic,admission_limit=self.limit,
+                    budget_reason=self.reason,available_mib=self.available if self.automatic else None,
+                    event_loop_lag_ms=self.lag_ms)
+
+
+# Multiplexing lives inside a mutually authenticated TLS connection.
+# The port in OPEN is derived from the accepted socket at entry and must
+# match the exit allow-list. A stream ID is never recycled on a link.
+FRAME = struct.Struct('!cIH')
+CREDIT = struct.Struct('!I')
+WINDOW = 512 * 1024
+MAX_SID = 0xfffffffe
+
+
+def width(value):
+    n = number(value)
+    if n > 5:
+        raise ValueError('Choose 1 (dedicated) or 2..5 streams per TLS connection')
+    return n
+
+
+class MuxStream:
+    """Independent receive credit, backpressure, half-close and idle time."""
+    def __init__(self, link, sid):
+        self.link, self.sid = link, sid
+        self.owner = link.owner
+        self.incoming = a.StreamReader(limit=WINDOW)
+        self.available = WINDOW
+        self.credit = WINDOW
+        self.space = a.Event()
+        self.accepted = a.Event()
+        self.ended = self.sent_fin = False
+        self.half = False
+        self.dead = False
+        self.task = None
+        self.first = True
+        self.started = self.last = clock()
+
+    def emit(self, kind, payload=b''):
+        self.link.emit(kind, self.sid, payload)
+
+    def recv(self, kind, buf):
+        if kind == b'R' and not buf:
+            self.owner.stats['stream_resets_received'] += 1
+            self.abort()
+        elif kind == b'B' and not buf and not self.owner.server and not self.accepted.is_set():
+            self.owner.stats['exit_busy'] += 1
+            self.abort()
+        elif kind == b'Y' and not buf and not self.owner.server and not self.accepted.is_set():
+            self.owner.stats['opened'] += 1
+            self.accepted.set()
+        elif kind == b'D' and not self.ended and 0 < len(buf) <= min(CHUNK,self.available):
+            self.available -= len(buf)
+            self.incoming.feed_data(buf)
+        elif kind == b'W' and len(buf)==4:
+            n, = CREDIT.unpack(buf)
+            if not 0 < n <= WINDOW-self.credit:
+                raise ValueError('bad window')
+            self.credit += n
+            self.space.set()
+        elif kind == b'F' and not buf and not self.ended:
+            self.ended = True
+            self.incoming.feed_eof()
+            if self.owner.server and self.sent_fin:
+                self.link.release(self)
+        else:
+            raise ValueError('bad stream frame')
+
+    def abort(self):
+        if self.dead:
+            return
+        self.dead = True
+        self.link.release(self)
+        if self.task and not self.task.done():
+            self.task.cancel()
+
+    def finish(self, ok):
+        if self.dead:
+            return
+        self.dead = True
+        self.link.release(self)
+        if not ok and self.link.w and not self.link.closed:
+            with contextlib.suppress(OSError,RuntimeError):
+                self.emit(b'R')
+
+    async def pump(self, reader, writer):
+        owner = self.owner
+        async def send():
+            while True:
+                while not self.credit:
+                    self.space.clear()
+                    await self.space.wait()
+                buf = await reader.read(min(CHUNK,self.credit))
+                if not buf:
+                    self.emit(b'F')
+                    self.sent_fin = self.half = True
+                    # Both FINs crossed. The peer may reuse the wire slot at once.
+                    # Local draining still counts against backend admission.
+                    if self.owner.server and self.ended:
+                        self.link.release(self)
+                    await self.link.w.drain()
+                    return
+                self.credit -= len(buf)
+                self.emit(b'D',buf)
+                self.last = clock()
+                owner.stats['to_tls'] += len(buf)
+                await self.link.w.drain()
+
+        async def receive():
+            flushed = 0
+            while True:
+                buf = await self.incoming.read(CHUNK)
+                if not buf:
+                    writer.write_eof()
+                    self.half = True
+                    return
+                if self.first and not owner.server:
+                    owner.samples.append(round(1000*(clock()-self.started)))
+                self.first = False
+                writer.write(buf)
+                await writer.drain()
+                self.last = clock()
+                owner.stats['from_tls'] += len(buf)
+                flushed += len(buf)
+                if flushed >= WINDOW//4:
+                    self.available += flushed
+                    self.emit(b'W',CREDIT.pack(flushed))
+                    flushed = 0
+                    await self.link.w.drain()
+
+        tasks = [a.create_task(send()), a.create_task(receive())]
+        try:
+            pending = tasks
+            while pending:
+                done,pending = await a.wait(pending,timeout=10,return_when=a.FIRST_COMPLETED)
+                for task in done:
+                    task.result()
+                if pending and clock()-self.last > (60 if self.half else 900):
+                    raise TimeoutError('idle stream')
+        finally:
+            for task in tasks:
+                task.cancel()
+            await a.gather(*tasks,return_exceptions=True)
+
+    async def backend(self, port):
+        writer = None
+        ok = False
+        try:
+            reader,writer = await wait(a.open_connection('127.0.0.1',port),3)
+            tune(writer)
+            self.emit(b'Y')
+            self.owner.stats['opened'] += 1
+            await self.pump(reader,writer)
+            ok = True
+        except Exception as exc:
+            self.owner.error('session_errors' if writer else 'backend_errors',exc)
+        finally:
+            self.finish(ok)
+            await drop(writer)
+
+    async def frontend(self, reader, writer):
+        self.task = a.current_task()
+        ok = False
+        try:
+            await wait(self.accepted.wait(),20)
+            await self.pump(reader,writer)
+            ok = True
+        finally:
+            if self.first:
+                self.owner.stats['no_return_data'] += 1
+            self.finish(ok)
+
+
+class MuxLink:
+    def __init__(self, owner, size):
+        self.owner = owner
+        self.size = width(size)
+        self.streams = {}
+        self.jobs = set()
+        self.pending = {}
+        self.last_id = 0
+        self.w = None
+        self.closed = False
+        self.empty_since = self.rx = self.tx = clock()
+        owner.links.add(self)
+
+    def emit(self, kind, sid=0, buf=b''):
+        if self.closed:
+            raise ConnectionError('closed TLS link')
+        self.w.write(FRAME.pack(kind,sid,len(buf))+buf)
+        self.tx = clock()
+
+    def reserve(self, port, first):
+        self.last_id += 1
+        sid = self.last_id
+        stream = self.streams[sid] = MuxStream(self,sid)
+        if len(self.streams)>=self.size or sid>=MAX_SID:
+            self.owner.room[self.size].pop(self,None)
+        else:
+            self.owner.room[self.size][self] = None
+        stream.credit -= len(first)
+        self.owner.stats['to_tls'] += len(first)
+        packet = struct.pack('!H',port)+first
+        if self.w is None:
+            self.pending[sid] = packet
+        else:
+            try:
+                self.emit(b'O',sid,packet)
+            except BaseException:
+                stream.finish(False)
+                raise
+        return stream
+
+    def release(self, stream):
+        if self.streams.pop(stream.sid,None) is None:
+            return
+        self.pending.pop(stream.sid,None)
+        if not self.streams:
+            self.empty_since = clock()
+        if not self.owner.server and not self.closed and self.last_id<MAX_SID:
+            self.owner.room[self.size][self] = None
+
+    def open_backend(self,sid,buf):
+        if not self.owner.server or sid<=self.last_id or not 2<len(buf)<=CHUNK+2:
+            raise ValueError('bad OPEN')
+        self.last_id = sid
+        port, = struct.unpack_from('!H',buf)
+        if port not in self.owner.ports:
+            self.owner.stats['port_denied'] += 1
+            self.emit(b'R',sid)
+            return
+        if len(self.streams)>=self.size or self.owner.backend_count>=self.owner.budget.limit:
+            self.owner.stats['stream_busy'] += 1
+            cause = 'width' if len(self.streams)>=self.size else self.owner.budget.reason
+            self.owner.stats['denied_'+cause] += 1
+            self.emit(b'B',sid)
+            return
+        self.owner.backend_count += 1
+        stream = self.streams[sid] = MuxStream(self,sid)
+        stream.recv(b'D',buf[2:])
+        stream.task = a.create_task(stream.backend(port))
+        self.jobs.add(stream.task)
+        stream.task.add_done_callback(self.backend_done)
+
+    def backend_done(self, task):
+        self.jobs.discard(task)
+        self.owner.backend_count -= 1
+
+    async def watch(self):
+        while not self.closed:
+            await a.sleep(5)
+            now = clock()
+            if now-self.rx>45 or (not self.owner.server and not self.streams
+                                  and now-self.empty_since>25):
+                self.close()
+                self.w.transport.abort()
+                return
+            if now-self.tx>=10:
+                self.emit(b'P')
+
+    async def serve(self, reader, writer):
+        self.w = writer
+        self.rx = self.tx = clock()
+        if not self.owner.server:
+            writer.write(b'M'+bytes([self.size]))
+            for sid,packet in self.pending.items():
+                self.emit(b'O',sid,packet)
+            self.pending.clear()
+        watch = a.create_task(self.watch())
+        try:
+            while True:
+                head = await reader.readexactly(FRAME.size)
+                kind,sid,n = FRAME.unpack(head)
+                if n>CHUNK+2:
+                    raise ValueError('bad frame length')
+                data = await reader.readexactly(n) if n else b''
+                self.rx = clock()
+                if not sid:
+                    if kind==b'P' and not n:
+                        self.emit(b'K')
+                    elif kind!=b'K' or n:
+                        raise ValueError('bad heartbeat')
+                elif kind==b'O':
+                    self.open_backend(sid,data)
+                elif sid in self.streams:
+                    self.streams[sid].recv(kind,data)
+                elif sid>self.last_id:
+                    raise ValueError('unknown stream')
+                # A reset can race with data already in flight for a retired ID.
+                if writer.transport.get_write_buffer_size()>65536:
+                    await writer.drain()
+        except (a.IncompleteReadError, OSError) as exc:
+            if self.streams:
+                self.owner.error('mux_link_errors',exc)
+        finally:
+            watch.cancel()
+            self.close()
+            await a.gather(watch,*self.jobs,return_exceptions=True)
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        self.owner.links.discard(self)
+        self.owner.room[self.size].pop(self,None)
+        if self.streams:
+            self.owner.stats['mux_lost_streams'] += len(self.streams)
+        for s in list(self.streams.values()):
+            s.abort()
+
+    async def connect(self):
+        writer = None
+        try:
+            reader,writer = await self.owner.take()
+            await self.serve(reader,writer)
+        except Exception as exc:
+            self.owner.error('mux_link_errors',exc)
+        finally:
+            self.close()
+            await drop(writer)
+
+
+def mux_stats(p):
+    return dict(mux_links=sum(1 for l in p.links if l.w),
+                mux_streams=sum(len(l.streams) for l in p.links),
+                mux_dialing=sum(1 for l in p.links if not l.w))
+
+
 class Pilot:
     def __init__(self, cfg, creds, status=None):
         self.cfg, self.status = cfg, status
@@ -263,6 +635,39 @@ class Pilot:
         self.errtime = {}
         self.since = clock()
         self.dial_slots = a.Semaphore(16)
+        self.links = set()
+        self.room = collections.defaultdict(dict)
+        self.link_jobs = set()
+        self.backend_count = 0
+        self.size = width(cfg.get('streams_per_tls',5))
+        self.budget = Admission(cfg)
+
+    async def monitor(self):
+        while True:
+            await a.sleep(1)
+            self.budget.tick(self.backend_count if self.server else self.active, self.max_active)
+
+    def allocate(self, size, port, first):
+        partial = self.room[size]
+        while partial:
+            link = next(iter(partial))
+            if link.w is None or not link.w.is_closing():
+                self.stats['mux_reused'] += 1
+                break
+            link.close()
+        else:
+            link = MuxLink(self,size)
+            job = a.create_task(link.connect())
+            self.link_jobs.add(job)
+            job.add_done_callback(self.link_jobs.discard)
+        return link.reserve(port,first)
+
+    async def close_links(self):
+        tasks = list(self.link_jobs)
+        for t in tasks:
+            t.cancel()
+        await a.gather(*tasks,return_exceptions=True)
+
 
     def error(self, stage, exc):
         self.stats[stage] += 1
@@ -343,7 +748,7 @@ class Pilot:
         self.stats['cold'] += 1
         return await wait(self.dial(), 11)
 
-    async def entry_conn(self, r, w):
+    async def entry_conn(self, r, w, size):
         if self.cfg['tester'] and w.get_extra_info('peername')[0] != self.cfg['tester']:
             self.stats['acl_denied'] += 1
             return
@@ -358,6 +763,10 @@ class Pilot:
         if not first:
             return
 
+        if size>1:
+            stream = self.allocate(size,front,first)
+            await stream.frontend(r,w)
+            return
         t0 = clock()
         tr, tw = await self.take()
         try:
@@ -388,6 +797,11 @@ class Pilot:
                 w.write(b'P')
                 await w.drain()
                 continue
+            if cmd == b'M':
+                size = width((await wait(r.readexactly(1),5))[0])
+                link = MuxLink(self,size)
+                await link.serve(r,w)
+                return
             if cmd not in (b'F', b'Q'):
                 return
             break
@@ -398,6 +812,18 @@ class Pilot:
             w.write(b'N')
             await w.drain()
             return
+        if cmd==b'F' and self.backend_count>=self.budget.limit:
+            self.stats['stream_busy'] += 1
+            w.write(b'N')
+            await w.drain()
+            return
+        self.backend_count += 1
+        try:
+            await self.dedicated(cmd,port,r,w)
+        finally:
+            self.backend_count -= 1
+
+    async def dedicated(self,cmd,port,r,w):
         try:
             pr, pw = await wait(a.open_connection('127.0.0.1', port), 3)
         except OSError as exc:
@@ -415,8 +841,10 @@ class Pilot:
         finally:
             await drop(pw)
 
-    async def accept(self, r, w):
-        if self.active >= self.max_active + (32 if self.server else 0):
+    async def accept(self, r, w, size=None):
+        # Parent enforces the shared budget before dispatching to any child.
+        limit = self.max_active+32 if self.server else (self.budget.limit if size is None else 8192)
+        if self.active >= limit:
             self.stats['busy'] += 1
             w.transport.abort()
             return
@@ -425,7 +853,10 @@ class Pilot:
         self.active += 1
         self.peak = max(self.peak, self.active)
         try:
-            await (self.exit_conn if self.server else self.entry_conn)(r, w)
+            if self.server:
+                await self.exit_conn(r,w)
+            else:
+                await self.entry_conn(r,w,size or self.size)
         except Exception as exc:
             self.error('session_errors', exc)
         finally:
@@ -441,7 +872,9 @@ class Pilot:
                     max_active=self.max_active, peak_sockets=self.peak,
                     port_count=len(self.ports), ready=len(self.pool), open_sockets=self.active, local_link_cc=self.cc,
                     peer_link_cc=self.far_cc, reply_samples=len(times),
-                    first_reply_p50_ms=pct(.5), first_reply_p95_ms=pct(.95), **self.stats)
+                    first_reply_p50_ms=pct(.5), first_reply_p95_ms=pct(.95),
+                    streams_per_tls=None if self.server else self.size,
+                    backend_count=self.backend_count,**self.budget.info(),**mux_stats(self),**self.stats)
 
     async def report(self):
         while True:
@@ -474,6 +907,9 @@ class Pilot:
             for p in self.listeners.keys() - desired:
                 self.listeners.pop(p).close()
 
+    def load(self):
+        return self.backend_count if self.server else self.active
+
     async def control_call(self, r, w):
         """Local management only. No shell, public control port or key exchange."""
         try:
@@ -486,9 +922,13 @@ class Pilot:
                 if change.get('pair') != self.cfg['pair']:
                     raise ValueError('Mismatched installation')
                 n = capacity(change.get('max_active', self.max_active))
+                width_new=width(change.get('streams_per_tls',self.size))
                 await self.reconfigure(change['ports'])
+                self.size = width_new
+                self.budget.automatic = bool(change.get('auto_capacity',self.budget.automatic))
+                self.budget.tick(self.load(),n)
                 self.max_active = n
-                response = {'ok': True, 'max_active': n}
+                response = {'ok': True, 'max_active': n, 'streams_per_tls':self.size,'auto_capacity':self.budget.automatic}
             except Exception as e:
                 response = {'error': str(e)[:200]}
             w.write((json.dumps(response)+'\n').encode())
@@ -503,7 +943,7 @@ class Pilot:
             path.unlink(missing_ok=True)
             self.control = await a.start_unix_server(self.control_call, str(path))
             path.chmod(0o600)
-        self.workers = [a.create_task(self.report())]
+        self.workers = [a.create_task(self.report()),a.create_task(self.monitor())]
         if not self.server:
             self.workers += [a.create_task(self.reserve()) for _ in range(self.cfg['pool'])]
         log(f"{self.cfg['role']} ready for {len(self.ports)} user ports, user session limit {self.max_active}")
@@ -517,6 +957,7 @@ class Pilot:
         for t in jobs:
             t.cancel()
         await a.gather(*jobs, return_exceptions=True)
+        await self.close_links()
         for listener in self.listeners.values():
             await listener.wait_closed()
 
@@ -533,7 +974,7 @@ class Child:
     def __init__(self,channel,core,cfg,creds,pool):
         self.channel=channel
         self.pilot=core['Pilot'](cfg,creds)
-        self.pilot.max_active=4096  # Parent owns the shared live cap, including increases.
+        self.pilot.max_active=8192  # Parent owns the shared live cap, including increases.
         self.pilot.samples=Replies(maxlen=200)
         self.pilot.ports=set(cfg['ports'])
         self.pool=pool
@@ -553,10 +994,10 @@ class Child:
 
     def summary(self):
         p=self.pilot
-        return dict(counters=dict(p.stats),ready=len(p.pool),samples=list(p.samples),
+        return dict(mux=mux_stats(p),counters=dict(p.stats),ready=len(p.pool),samples=list(p.samples),
                     local_link_cc=p.cc,peer_link_cc=p.far_cc,closed=self.closed)
 
-    async def stream(self,s):
+    async def stream(self,s,size):
         try:
             # Owned by the parent until dispatch. The real local port is read
             # from the accepted descriptor. Bytes can never select a target.
@@ -567,7 +1008,7 @@ class Child:
             s.setblocking(False)
             r,w=await a.open_connection(sock=s)
             s=None
-            await self.pilot.accept(r,w)
+            await self.pilot.accept(r,w,size)
         except Exception as exc:
             self.pilot.error('worker_io_errors',exc)
         finally:
@@ -585,14 +1026,14 @@ class Child:
             except OSError:
                 self.finish.set()
                 return
-            if msg!=b'C' or len(fds)!=1 or flags & socket.MSG_CTRUNC:
+            if len(msg)!=2 or msg[:1]!=b'C' or not 1<=msg[1]<=5 or len(fds)!=1 or flags & socket.MSG_CTRUNC:
                 for fd in fds:
                     os.close(fd)
                 self.finish.set()
                 return
             sock=socket.socket(fileno=fds[0])
             os.set_inheritable(sock.fileno(),False)
-            task=a.create_task(self.stream(sock))
+            task=a.create_task(self.stream(sock,msg[1]))
             self.jobs.add(task)
             task.add_done_callback(self.jobs.discard)
 
@@ -617,6 +1058,7 @@ class Child:
             for task in jobs:
                 task.cancel()
             await a.gather(*jobs,return_exceptions=True)
+            await self.pilot.close_links()
 
 class Slot:
     def __init__(self,index,n):
@@ -661,10 +1103,15 @@ class Parent:
         self.since=CLOCK()
         self.ports=core['validated'](cfg['ports'],cfg['link'])
         self.max_active=core['capacity'](cfg['max_active'])
+        self.size=width(cfg.get('streams_per_tls',5))
+        self.budget=Admission(cfg)
         self.peak=0
         self.counts=collections.Counter(busy=0,worker_restarts=0,dispatch_errors=0)
         self.seq=0
         self.error=None
+
+    def load(self):
+        return sum(s.count for s in self.slots)
 
     def available(self):
         return [s for s in self.slots if s.last and CLOCK()-s.last<8 and s.out.fileno()>=0]
@@ -685,14 +1132,14 @@ class Parent:
                     self.counts['acl_denied']+=1
                     continue
                 total=sum(s.count for s in self.slots)
-                if total>=self.max_active:
+                if total>=self.budget.limit:
                     self.counts['busy']+=1
                     continue
                 self.seq+=1
                 order=sorted(self.available(),key=lambda s:(s.count,(s.index-self.seq)%self.n))
                 for slot in order:
                     try:
-                        socket.send_fds(slot.out,[b'C'],[conn.fileno()])
+                        socket.send_fds(slot.out,[b'C'+bytes([self.size])],[conn.fileno()])
                     except OSError:
                         continue
                     slot.count+=1
@@ -792,6 +1239,7 @@ class Parent:
         for s in self.slots:
             report=s.report
             counters.update(report.get('counters',{}))
+            counters.update(report.get('mux',{}))
             ready+=report.get('ready',0)
             replies.extend(report.get('samples',[]))
             if report.get('local_link_cc','-')!='-':
@@ -808,7 +1256,7 @@ class Parent:
                     open_sockets=sum(s.count for s in self.slots),peak_sockets=self.peak,
                     port_count=len(self.ports),ready=ready,local_link_cc=cc,peer_link_cc=other,
                     reply_samples=len(selected),first_reply_p50_ms=pct(.5),first_reply_p95_ms=pct(.95),
-                    **counters)
+                    streams_per_tls=self.size,**self.budget.info(),**counters)
 
     async def run(self):
         loop=a.get_running_loop()
@@ -836,10 +1284,12 @@ class Parent:
                 await self.core['Pilot'].control_call(self,r,w)
             self.control=await a.start_unix_server(handle,str(path))
             path.chmod(0o600)
-            print('TCP Pilot 2.2 parallel entry ready. Workers:',self.n,flush=True)
+            print('TCP Pilot 2.3-beta parallel entry ready. Workers:',self.n,flush=True)
             tick=0
             while not self.finish.is_set():
                 self.supervise()
+                if CLOCK()-self.budget.last>=1:
+                    self.budget.tick(self.load(),self.max_active)
                 if CLOCK()>=tick:
                     tmp=RUN/'stats.tmp'
                     tmp.write_text(json.dumps(self.snapshot(),indent=2)+'\n')
@@ -908,6 +1358,15 @@ async def probe(cfg, creds, selected=None):
     failed = [r for r in results if r]
     if failed:
         raise ConnectionError(f'{len(failed)} port check(s) failed: '+ ', '.join(failed[:10]))
+    if cfg.get('streams_per_tls',5)>1:
+        r,w = await pilot.dial()
+        try:
+            w.write(b'M'+bytes([width(cfg.get('streams_per_tls',5))])+FRAME.pack(b'P',0,0))
+            await w.drain()
+            if await wait(r.readexactly(FRAME.size),6)!=FRAME.pack(b'K',0,0):
+                raise ConnectionError('Mux capability check failed')
+        finally:
+            await drop(w)
     log(f'mTLS and {len(items)} backend TCP check(s) OK. Link CC entry={pilot.cc} exit={pilot.far_cc}')
 
 
@@ -1094,7 +1553,7 @@ def cleanup():
         ctl('disable','--now', NAME)
         UNIT.unlink()
         ctl('daemon-reload')
-    for file in ('settings.json', 'self.pem', 'self.key', 'peer.pem', 'relay.py', 'owner','relay-v2.0.py.bak','relay-v2.1.py.bak',
+    for file in ('settings.json', 'self.pem', 'self.key', 'peer.pem', 'relay.py', 'owner','relay-v2.0.py.bak','relay-v2.1.py.bak','relay-v2.2.py.bak','unit-v2.2.bak',
                  'pilot-workers.py.bak','55-pilot-workers.conf.bak','old-unit.bak'):
         (BASE / file).unlink(missing_ok=True)
     try:
@@ -1129,9 +1588,12 @@ def apply_running(cfg):
         s.settimeout(15)
         s.connect(str(RUN/CONTROL))
         with s.makefile('rwb') as pipe:
-            send_record(pipe, {'pair':cfg['pair'], 'ports':cfg['ports'], 'max_active':cfg['max_active']})
+            send_record(pipe, {'pair':cfg['pair'],'ports':cfg['ports'],'max_active':cfg['max_active'],
+                               'auto_capacity':cfg['auto_capacity'],'streams_per_tls':cfg['streams_per_tls']})
             response = consume(pipe)
-        if response.get('ok') is not True or response.get('max_active') != cfg['max_active']:
+        if (response.get('ok') is not True or response.get('max_active') != cfg['max_active']
+                or response.get('auto_capacity')!=cfg['auto_capacity']
+                or response.get('streams_per_tls')!=cfg['streams_per_tls']):
             raise RuntimeError('Port update refused: '+response.get('error','unknown error'))
 
 
@@ -1161,6 +1623,8 @@ def override(n):
 def old_files(cfg, previous):
     digest = hashlib.sha256(previous).hexdigest()
     files = {UNIT: service_text(cfg).replace('LimitNOFILE=32768','LimitNOFILE=8192').encode()}
+    if digest==ORIGINAL_22:
+        files[UNIT]=service_text(cfg).encode()
     if BIN.exists() or BIN.is_symlink():
         if BIN.is_symlink() or digest != ORIGINAL_21 or cfg['role'] != 'entry':
             raise RuntimeError('Unexpected helper file.')
@@ -1178,9 +1642,11 @@ def old_files(cfg, previous):
 
 def backups(files, previous):
     ver = '2.0' if hashlib.sha256(previous).hexdigest()==ORIGINAL_V2 else '2.1'
+    if hashlib.sha256(previous).hexdigest()==ORIGINAL_22:
+        ver='2.2'
     save = {BASE/f'relay-v{ver}.py.bak': previous}
     for path, data in files.items():
-        save[BASE/('old-unit.bak' if path == UNIT else path.name+'.bak')] = data
+        save[BASE/(('unit-v2.2.bak' if ver=='2.2' else 'old-unit.bak') if path == UNIT else path.name+'.bak')] = data
     for target, data in save.items():
         if target.is_symlink() or (target.exists() and target.read_bytes() != data):
             raise RuntimeError('Unexpected backup: '+str(target))
@@ -1192,8 +1658,8 @@ def check_upgrade(old, source, action):
         raise RuntimeError('Unexpected installation. No changes.')
     previous = (BASE/'relay.py').read_bytes()
     if previous != source:
-        if action != 'upgrade' or hashlib.sha256(previous).hexdigest() not in (ORIGINAL_V2,ORIGINAL_21):
-            raise RuntimeError('Expected TCP Pilot 2.0, 2.1 or this exact release.')
+        if action != 'upgrade' or hashlib.sha256(previous).hexdigest() not in (ORIGINAL_V2,ORIGINAL_21,ORIGINAL_22):
+            raise RuntimeError('Expected TCP Pilot 2.0, 2.1, 2.2 or this exact release.')
         files = old_files(old, previous)
         if UNIT.read_bytes() != files[UNIT]:
             raise RuntimeError('Modified original service. No changes.')
@@ -1219,9 +1685,11 @@ def atomic_code(target, data):
 
 
 @contextlib.contextmanager
-def stage_limit(old, n, source, action):
+def stage_limit(old,n,source,action,automatic=True,size=None):
     previous = check_upgrade(old, source, action)
-    new = dict(old, max_active=capacity(n))
+    new = dict(old,max_active=capacity(n),auto_capacity=bool(automatic))
+    if action=='upgrade':
+        new['streams_per_tls']=width(size or old.get('streams_per_tls',5))
     if previous == source and old == new:
         yield new
         return
@@ -1268,7 +1736,7 @@ def peer_limit(old, request, source):
     if request['action']=='upgrade':
         check_targets(old['ports'])
     n = select_limit(request)
-    with stage_limit(old, n, source, request['action']):
+    with stage_limit(old,n,source,request['action'],request['auto_capacity'],request.get('size')):
         send_record(sys.stdout.buffer, {'limit': n})
         if consume(sys.stdin.buffer).get('commit') != old['pair']:
             raise RuntimeError('No entry confirmation')
@@ -1278,18 +1746,18 @@ def peer_limit(old, request, source):
 def set_limit(cfg, args, source):
     check_upgrade(cfg, source, args.action)
     requested = args.max_active
-    if requested is None and 'max_active' in cfg and args.action != 'upgrade':
-        requested = cfg['max_active']
-    request = dict(cfg, action=args.action, floor=cfg.get('max_active',160), max_active=requested, suggested=suggested_limit(),
+    automatic = requested is None
+    size=getattr(args,'streams',None)
+    request = dict(cfg, action=args.action, auto_capacity=automatic, size=size, floor=cfg.get('max_active',160), max_active=requested, suggested=suggested_limit(),
                    ssh_port=args.ssh_port or cfg['ssh_port'])
     if args.action == 'upgrade':
-        say('Upgrading 2.0/2.1 restarts TCP Pilot on both hosts. Current sessions will reconnect via their clients.')
+        say('Upgrading 2.0/2.1/2.2 restarts TCP Pilot on both hosts. Current sessions will reconnect via their clients.')
     proc = remote(request, source)
     try:
         n = capacity(consume(proc.stdout)['limit'])
         if requested is not None and n != requested:
             raise RuntimeError('Unexpected session limit from exit')
-        with stage_limit(cfg, n, source, args.action) as new:
+        with stage_limit(cfg,n,source,args.action,automatic,size) as new:
             if args.action == 'upgrade':
                 a.run(probe(new, BASE))
             send_record(proc.stdin, {'commit': cfg['pair']})
@@ -1497,6 +1965,7 @@ def install_options(args):
         raise ValueError('Use a different link port from exit SSH')
     return dict(role='entry', action='install', ir=ir, de=de, ports=validated(ports,link),
                 link=link, ssh_port=args.ssh_port, tester=args.tester,
+                streams_per_tls=args.streams,auto_capacity=args.max_active is None,
                 pool=args.pool, enable=args.enable, max_active=getattr(args,'max_active',None))
 
 
@@ -1531,15 +2000,20 @@ def main():
     setup_cli.add_argument('--ir', type=ipv4, help='Entry IPv4 address')
     setup_cli.add_argument('--de', type=ipv4, help='Exit IPv4 address')
     setup_cli.add_argument('--link', type=number, help='Inter-server TCP port (default 24682 if distinct)')
+    setup_cli.add_argument('--streams',type=width,default=5)
     setup_cli.add_argument('--pool', type=int, default=8, choices=range(1,17))
     setup_cli.add_argument('--tester', type=ipv4, help='Accept only this source IPv4 at entry')
     setup_cli.add_argument('--enable', action='store_true', help='Start on future boots')
     setup_cli.add_argument('--ssh-port', type=number, default=22)
     setup_cli.add_argument('--ports', type=ports_from_text, help='TCP ports, e.g. 18001,18002,18005-18010')
-    setup_cli.add_argument('--max-active', type=capacity, help='Total concurrent user connections (160..4096, default automatic)')
-    for action, desc in [('upgrade','Update an original 2.0/2.1 pair in place'), ('capacity','Change total connection limit live')]:
+    setup_cli.add_argument('--max-active', type=capacity, help='Total concurrent user connections (160..8192, default automatic)')
+    for action, desc in [('upgrade','Update an original 2.0/2.1/2.2 pair in place'), ('capacity','Change total connection limit live')]:
         sub = actions.add_parser(action, help=desc)
-        sub.add_argument('--max-active', type=capacity, required=action=='capacity')
+        flags=sub.add_mutually_exclusive_group(required=action=='capacity')
+        flags.add_argument('--max-active',type=capacity)
+        flags.add_argument('--auto',action='store_true')
+        if action=='upgrade':
+            sub.add_argument('--streams',type=width)
         sub.add_argument('--ssh-port', type=number)
     for action,help_text in [('add','Add ports live'), ('remove-ports','Stop accepting new connections on selected ports'),
                              ('remove','Uninstall on both hosts'), ('sync','Reconcile exit to entry after interrupted SSH')]:
@@ -1547,6 +2021,7 @@ def main():
         sub.add_argument('--ssh-port', type=number)
         if action in ('add','remove-ports'):
             sub.add_argument('--ports', type=ports_from_text, help='User TCP port list or range')
+    actions.add_parser('streams',help='New connections per TLS link, 1..5').add_argument('size',type=width)
     for action in ('status','list','probe','remove-local'):
         actions.add_parser(action)
     args = cli.parse_args()
@@ -1581,6 +2056,18 @@ def management(args):
             sp.run(['journalctl','-u',NAME,'-n','8','--no-pager'])
     elif cfg['role'] != 'entry':
         raise RuntimeError('Run on the entry host')
+    elif args.action=='streams':
+        new=dict(cfg,streams_per_tls=args.size)
+        if args.size>1:
+            a.run(probe(new,BASE,[cfg['ports'][0]]))
+        atomic_settings(new)
+        try:
+            apply_running(new)
+        except BaseException:
+            atomic_settings(cfg)
+            apply_running(cfg)
+            raise
+        log(f'New sessions: up to {args.size} per TLS link. Existing sessions unchanged.')
     elif args.action in ('upgrade','capacity'):
         set_limit(cfg, args, Path(__file__).read_bytes())
     elif args.action == 'probe':
