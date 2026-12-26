@@ -485,7 +485,7 @@ def atlax_menu():
         ask('Press Enter to continue')
 
 
-REVERSE_HASH='9cc2a5ec0c826fd4c72b44d7e39e2527eb35db50c53907ca78aacc3a2baf042f'
+REVERSE_HASH='30a0bd47b0905cd3f6675929f85170144fcd35be2e8ca1c1b6ea4e9eaf834f5a'
 def reverse_menu(n):
     path=Path('/usr/local/lib/bestvpn.tunnels')/(REVERSE_HASH+'.py')
     if digest(path)!=REVERSE_HASH:

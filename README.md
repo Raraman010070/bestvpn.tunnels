@@ -1,9 +1,8 @@
-# bestvpn.tunnels · v3.3 beta
+# bestvpn.tunnels · v4.0 beta
 
-Three TCP tunnel managers in one English menu. Run all three installers on the
+Seven TCP tunnel managers in one English menu. Run all seven installers on the
 **Iran entry server**, not the exit server. The exit needs SSH access from Iran
-during installation and paired management, but does not need to download the
-package from GitHub.
+during installation and paired management, with a verified host key.
 
 | Menu | Tunnel | Install on | Data-link initiator |
 | --- | --- | --- | --- |
@@ -15,6 +14,54 @@ Enable the relevant TCP inbounds in Xray on the exit first. The user-facing
 port number must be identical on Iran and Xray. The separate inter-server port
 is not part of the user profile. Configure firewalls explicitly; keep SSH
 accessible from your administration network. Do not expose private keys.
+
+## Options 4–7
+
+| Menu | Engine | Transport | Default link TCP |
+| --- | --- | --- | --- |
+| 4 | Molehill 1.0.0 | Noise control, TCP pool of 8 | 45171 |
+| 5 | FRP 0.72.1 | TCP + TLS, token | 7000 |
+| 6 | Chisel 1.13.1 | SSH over WebSocket, pinned fingerprint | 7000 |
+| 7 | GOST 3.3.3 | Relay + TLS, authenticated remote bind | 7001 |
+
+Run on Iran. The exit initiates all four links. Requires **Linux amd64**, root,
+systemd, useradd, OpenSSL, Python 3.10+ and ssh on the entry, SSH root access
+to a trusted exit with Python 3.10+ and systemd. The manager uses the exit as
+a trusted software source when local archives are absent. Verify its SSH host
+key before entering credentials. SSH may prompt more than once.
+One pair and one public TCP port (1024–65535) per new engine. Select a free
+link port for each pair. Restrict link ingress to the exit IP, especially for
+GOST whose authenticated relay allows binding. Open the public TCP port for
+users and limit public access to the exit inbound separately.
+
+Choose 4–7, then 1. Enter both IPv4 addresses, the Xray TCP port, a link
+port, and the SSH port. Confirm with INSTALL. The exit must already accept
+TCP on 127.0.0.1 at the requested user port. Test the actual Xray profile
+against the entry IP. A listening port alone does not prove end-to-end traffic.
+Choices 2–7 show status, restart, stop, start, show logs or remove the pair.
+Removal requires REMOVE and leaves the locked service accounts and state
+directories. Stop is temporary until reboot. No firewall, BBR or Xray changes.
+Existing manually installed services are not imported or replaced. If a link
+fails, inspect both logs and check the two firewall rules. A failed exit install
+may leave the entry ready for inspection. Use Remove pair before reinstall.
+TLS certificates for FRP and GOST last 825 days. Reinstall before expiry.
+
+### ZIP variants
+
+* The manager ZIP includes the original three bundles. Options 4–7 fetch their
+  selected release once per install on the exit using official release digests.
+  No GitHub access is needed from Iran. Launch with the actual manager ZIP name.
+* For zero downloads on both servers, run
+  `python3 -I bestvpn.tunnels-v4.0-manager.zip build` on a connected Linux host
+  or run `python3 -I build-offline.py` from this checkout. Transfer the resulting
+  `bestvpn.tunnels-v4.0-beta.zip` to Iran. Check its SHA256 over a trusted channel.
+  The Offline package workflow also builds this ZIP and runs loopback tests.
+  Download and unpack the outer GitHub artifact once to get the executable ZIP.
+* Upstream archives are kept intact: [Molehill](https://github.com/NIyueeE/molehill),
+  [FRP](https://github.com/fatedier/frp), [Chisel](https://github.com/jpillora/chisel),
+  [GOST](https://github.com/go-gost/gost). See upstream tags for licenses and source.
+  Run `python3 test_reverse.py` with Python 3.11+ to check configuration generation.
+  Use `--live` only in an isolated Linux test environment with the full ZIP built.
 
 ## Installation
 
@@ -31,7 +78,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/Raraman010070/bestvpn.tunnel
 Offline: transfer the offline ZIP to `/root/` on Iran with WinSCP (do not
 extract it). Then run:
 ```bash
-python3 -I /root/bestvpn.tunnels-v3.3-beta.zip
+python3 -I /root/bestvpn.tunnels-v4.0-beta.zip
 ```
 
 Add `verify` to that command to check bundled file checksums without

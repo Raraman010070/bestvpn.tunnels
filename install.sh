@@ -8,8 +8,8 @@ main() {
         return 1
     fi
     local name=bestvpn.tunnels
-    local reverse_hash=9cc2a5ec0c826fd4c72b44d7e39e2527eb35db50c53907ca78aacc3a2baf042f
-    local script_hash=ef6fa2aff91790c3a09723974712e293cefa8fdaca0f4523825bcc85f6c2784b
+    local reverse_hash=30a0bd47b0905cd3f6675929f85170144fcd35be2e8ca1c1b6ea4e9eaf834f5a
+    local script_hash=b9ab1c41fdd4f0dd843956bd1f8e45f6f28ccec865e68f1bbf11b08436b44f83
     local pilot_hash=90084870fdb80716815b94e97a8d28db533c61a159e534507d8f1f9464f9e7d4
     local tw_hash=43a760564bef136376a726b4cc9cc79938b129cee1f3c08ced459784979ed48c
     local package_hash=4e2886c6a30530a958290d00b13f18abf8fc8af977a65d3a341bae79a56ae7fc

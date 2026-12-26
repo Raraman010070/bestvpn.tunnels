@@ -149,6 +149,8 @@ Description=BestVPN {unit}
 Wants=network-online.target
 After=network-online.target
 [Service]
+User={unit}
+Group={unit}
 WorkingDirectory={d}
 {auth}
 ExecStart={d}/engine {args}
@@ -178,6 +180,9 @@ def require_free(n,side):
         raise RuntimeError('Options 4-7 require Linux amd64')
 def service(n,side,c,op):
     d,path,u=names(n,side)
+    if side=='exit' and op in ('status','remove') and not d.exists() and not path.exists():
+        print('Exit is not installed',file=sys.stderr)
+        return
     if d.is_symlink() or path.is_symlink() or not path.read_text().startswith('# Managed by bestvpn.tunnels v4\n') or json.loads((d/'pair.json').read_text())!=c:
         raise RuntimeError('Unrecognized pair or unit: '+u)
     if op=='remove':
@@ -197,6 +202,14 @@ def service(n,side,c,op):
 def deploy(n,side,c,binary,files=None,args=None):
     require_free(n,side)
     d,path,u=names(n,side)
+    import pwd, grp
+    try:
+        account=pwd.getpwnam(u)
+    except KeyError:
+        sp.run(['useradd','--system','--user-group','--no-create-home','--shell','/usr/sbin/nologin',u],check=True)
+        account=pwd.getpwnam(u)
+    if account.pw_uid==0 or account.pw_shell!='/usr/sbin/nologin' or grp.getgrgid(account.pw_gid).gr_name!=u:
+        raise RuntimeError('Unexpected service account '+u)
     d.mkdir(mode=0o700)
     created=False
     try:
@@ -209,6 +222,13 @@ def deploy(n,side,c,binary,files=None,args=None):
             (d/filename).write_text(content)
         if n==5:
             sp.run([d/'engine','verify',*args.split()],cwd=d,check=True,stdout=sys.stderr)
+        # Keep root ownership and grant only the service's group read access.
+        for f in d.iterdir():
+            if f.name!='pair.json':
+                os.chown(f,0,account.pw_gid)
+                f.chmod(0o750 if f.name=='engine' else 0o640)
+        os.chown(d,0,account.pw_gid)
+        d.chmod(0o750)
         with path.open('x') as out:
             created=True
             out.write(unit_text(d,u,args,'auth.env' in files))
