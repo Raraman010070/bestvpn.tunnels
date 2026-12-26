@@ -39,3 +39,316 @@ def binaries(n,data):
     if any(b[:4]!=b'\x7fELF' or b[18:20]!=b'\x3e\x00' for b in pair):
         raise ValueError('Expected Linux amd64 ELF')
     return pair
+
+ROOT=Path('/etc')
+UNITS=Path('/etc/systemd/system')
+ARCHIVES=Path('/usr/local/lib/bestvpn.tunnels/archives')
+LABELS={4:'Molehill',5:'FRP',6:'Chisel',7:'GOST'}
+def names(n,side):
+    unit='bestvpn-'+LABELS[n].lower()+'-'+side
+    return ROOT/unit,UNITS/(unit+'.service'),unit
+
+def keypair(exe):
+    output=sp.check_output([exe,'--genkey'],text=True,stderr=sp.STDOUT)
+    return [re.search(label+r' Key:\s*([A-Za-z0-9+/]{43}=)',output,re.I)[1]
+            for label in ('Private','Public')]
+
+def certificates(d,ip):
+    sp.run(['openssl','req','-x509','-newkey','rsa:3072','-nodes','-sha256','-days','825',
+            '-subj','/CN='+ip,'-addext','subjectAltName=IP:'+ip,
+            '-keyout',d/'server.key','-out',d/'server.crt'],check=True,stderr=sp.DEVNULL)
+
+def configs(n,c,d):
+    ir,link,p=c['ir'],c['link'],c['port']
+    token=secrets.token_hex(32)
+    server,client={},{}
+    if n==4:
+        sk,pk=keypair(d/'engine')
+        ck,cp=keypair(d/'engine')
+        server['server.toml']=f"""[server]
+default_token = "{token}"
+allow_ports = ["{p}"]
+[server.control]
+bind_addr = "0.0.0.0:{link}"
+[server.noise]
+private_key = "{sk}"
+public_key = "{cp}"
+"""
+        client['client.toml']=f"""[client]
+default_token = "{token}"
+[client.control]
+default_addr = "{ir}:{link}"
+retry_backoff_max = 5
+[client.data]
+tunnels = 8
+[client.noise]
+private_key = "{ck}"
+public_key = "{pk}"
+[client.services.xray]
+local_addr = "127.0.0.1:{p}"
+remote_bind_addr = "0.0.0.0:{p}"
+"""
+        a,b='--server server.toml','--client client.toml'
+    elif n==5:
+        certificates(d,ir)
+        server['server.toml']=f"""bindAddr = "0.0.0.0"
+bindPort = {link}
+allowPorts = [{{ single = {p} }}]
+auth.method = "token"
+auth.token = "{token}"
+transport.tls.force = true
+transport.tls.certFile = "server.crt"
+transport.tls.keyFile = "server.key"
+"""
+        client['server.crt']=(d/'server.crt').read_text()
+        client['client.toml']=f"""serverAddr = "{ir}"
+serverPort = {link}
+auth.method = "token"
+auth.token = "{token}"
+transport.protocol = "tcp"
+transport.tls.enable = true
+transport.tls.trustedCaFile = "server.crt"
+transport.tls.serverName = "{ir}"
+transport.poolCount = 5
+[[proxies]]
+name = "bestvpn-{p}"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = {p}
+remotePort = {p}
+"""
+        a,b='-c server.toml','-c client.toml'
+    elif n==6:
+        sp.run([d/'engine','server','--keygen','server.key'],cwd=d,check=True,stdout=sp.DEVNULL)
+        server['users.json']=json.dumps({'bestvpn:'+token:[f'^R:0[.]0[.]0[.]0:{p}$']})
+        client['auth.env']='AUTH=bestvpn:'+token+'\n'
+        a=f'server --port {link} --reverse --keyfile server.key --authfile users.json --keepalive 15s'
+        b=f'client --fingerprint FINGERPRINT --keepalive 15s --max-retry-interval 10s http://{ir}:{link} R:0.0.0.0:{p}:127.0.0.1:{p}'
+    else:
+        certificates(d,ir)
+        client['server.crt']=(d/'server.crt').read_text()
+        auth={'username':'bestvpn','password':token}
+        server['server.json']=json.dumps({'services':[{'name':'relay','addr':f'0.0.0.0:{link}',
+            'handler':{'type':'relay','auth':auth,'metadata':{'bind':True}},
+            'listener':{'type':'tls','tls':{'certFile':'server.crt','keyFile':'server.key'}}}]})
+        node={'name':'entry','addr':f'{ir}:{link}','connector':{'type':'relay','auth':auth},
+              'dialer':{'type':'tls','tls':{'secure':True,'serverName':ir,'caFile':'server.crt'}}}
+        service={'name':'reverse','addr':f'0.0.0.0:{p}','handler':{'type':'rtcp'},
+             'listener':{'type':'rtcp','chain':'link'},
+             'forwarder':{'nodes':[{'name':'xray','addr':f'127.0.0.1:{p}'}]}}
+        client['client.json']=json.dumps({'services':[service],'chains':[{'name':'link',
+            'hops':[{'name':'hop','nodes':[node]}]}]})
+        a,b='-C server.json','-C client.json'
+    return server,client,a,b
+
+def unit_text(d,unit,args,env):
+    auth=f'EnvironmentFile={d}/auth.env' if env else ''
+    return f"""# Managed by bestvpn.tunnels v4
+[Unit]
+Description=BestVPN {unit}
+Wants=network-online.target
+After=network-online.target
+[Service]
+WorkingDirectory={d}
+{auth}
+ExecStart={d}/engine {args}
+Restart=always
+RestartSec=4
+LimitNOFILE=65536
+UMask=0077
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes
+StateDirectory={unit}
+Environment=HOME=/var/lib/{unit}
+CapabilityBoundingSet=
+[Install]
+WantedBy=multi-user.target
+"""
+
+def ctl(action,unit):
+    sp.run(['systemctl',action,unit],check=True)
+def require_free(n,side):
+    d,path,u=names(n,side)
+    if any(x.exists() or x.is_symlink() for x in (d,path)) or sp.run(
+           ['systemctl','cat',u],stdout=sp.DEVNULL,stderr=sp.DEVNULL).returncode==0:
+        raise RuntimeError('Existing installation: '+u)
+    if platform.machine() not in ('x86_64','amd64'):
+        raise RuntimeError('Options 4-7 require Linux amd64')
+def service(n,side,c,op):
+    d,path,u=names(n,side)
+    if d.is_symlink() or path.is_symlink() or not path.read_text().startswith('# Managed by bestvpn.tunnels v4\n') or json.loads((d/'pair.json').read_text())!=c:
+        raise RuntimeError('Unrecognized pair or unit: '+u)
+    if op=='remove':
+        sp.run(['systemctl','disable','--now',u],check=True)
+        path.unlink()
+        shutil.rmtree(d)
+        sp.run(['systemctl','daemon-reload'],check=True)
+    elif op=='status':
+        sp.run(['systemctl','show',u,'-p','ActiveState,SubState,NRestarts,MainPID'],stdout=sys.stderr)
+    elif op=='logs':
+        sp.run(['journalctl','-u',u,'-n','15','--no-pager'],stdout=sys.stderr)
+    elif op in ('restart','stop','start'):
+        ctl(op,u)
+    else:
+        raise ValueError(op)
+
+def deploy(n,side,c,binary,files=None,args=None):
+    require_free(n,side)
+    d,path,u=names(n,side)
+    d.mkdir(mode=0o700)
+    created=False
+    try:
+        (d/'engine').write_bytes(binary)
+        (d/'engine').chmod(0o700)
+        if side=='entry':
+            files,other,args,remote_args=configs(n,c,d)
+        (d/'pair.json').write_text(json.dumps(c))
+        for filename,content in files.items():
+            (d/filename).write_text(content)
+        if n==5:
+            sp.run([d/'engine','verify',*args.split()],cwd=d,check=True,stdout=sys.stderr)
+        with path.open('x') as out:
+            created=True
+            out.write(unit_text(d,u,args,'auth.env' in files))
+        sp.run(['systemctl','daemon-reload'],check=True)
+        sp.run(['systemctl','enable','--now',u],check=True,stdout=sys.stderr)
+        time.sleep(1)
+        sp.run(['systemctl','is-active','--quiet',u],check=True)
+        if side=='entry':
+            if n==6:
+                inv=sp.check_output(['systemctl','show',u,'-p','InvocationID','--value'],text=True).strip()
+                log=sp.check_output(['journalctl','_SYSTEMD_INVOCATION_ID='+inv,'-o','cat','--no-pager'],text=True)
+                fp=re.search(r'Fingerprint\s+([A-Za-z0-9+/]{43}=)',log)
+                if not fp:
+                    raise RuntimeError('Could not verify Chisel fingerprint')
+                remote_args=remote_args.replace('FINGERPRINT',fp[1])
+            return other,remote_args
+    except BaseException:
+        if created:
+            sp.run(['systemctl','disable','--now',u])
+            path.unlink(missing_ok=True)
+            sp.run(['systemctl','daemon-reload'])
+        shutil.rmtree(d)
+        raise
+
+def preflight(n,c):
+    require_free(n,'exit')
+    with socket.create_connection(('127.0.0.1',c['port']),timeout=4):
+        pass
+
+def peer():
+    os.umask(0o077)
+    req=json.load(sys.stdin)
+    c,op=req['pair'],req['op']
+    n=c['number']
+    if op=='check':
+        preflight(n,c)
+    elif op=='download':
+        sys.stdout.buffer.write(download(n)[1])
+    elif op=='install':
+        preflight(n,c)
+        deploy(n,'exit',c,base64.b64decode(req['binary'],validate=True),req['files'],req['args'])
+    else:
+        service(n,'exit',c,op)
+
+def call(c,op,**kwargs):
+    # SSH handles host-key validation and credential prompts via the terminal.
+    import shlex
+    source=Path(__file__).read_bytes()+b'\npeer()\n'
+    cmd=['ssh','-o','ConnectTimeout=12','-o','ClearAllForwardings=yes','-o','ForwardAgent=no',
+         '-o','StrictHostKeyChecking=ask','-p',str(c['ssh']),'root@'+c['de'],
+         'python3 -I -c '+shlex.quote(source.decode())]
+    return sp.check_output(cmd,input=json.dumps(dict(pair=c,op=op,**kwargs)).encode(),timeout=420)
+
+def get_port(question,default=None):
+    value=int(input(question+' > ').strip() or str(default))
+    if not 1024<=value<=65535:
+        raise ValueError('Use ports 1024-65535')
+    return value
+
+def listener(c):
+    _,_,unit=names(c['number'],'entry')
+    pid=sp.check_output(['systemctl','show',unit,'-p','MainPID','--value'],text=True).strip()
+    out=sp.check_output(['ss','-Hlnpt','sport = :'+str(c['port'])],text=True)
+    return pid!='0' and 'pid='+pid+',' in out
+
+def install(n):
+    require_free(n,'entry')
+    ir=str(ipaddress.IPv4Address(input('Iran IPv4 > ').strip()))
+    de=str(ipaddress.IPv4Address(input('Exit IPv4 > ').strip()))
+    if ir==de:
+        raise ValueError('Hosts must differ')
+    p=get_port('User TCP port')
+    link=get_port(f'Link TCP port [{45171 if n==4 else 7001 if n==7 else 7000}]',
+                  45171 if n==4 else 7001 if n==7 else 7000)
+    ssh=int(input('Exit SSH port [22] > ').strip() or '22')
+    if not 1<=ssh<=65535 or p==link:
+        raise ValueError('Check SSH and link ports')
+    for port in (p,link):
+        with socket.socket() as s:
+            s.bind(('0.0.0.0',port))
+    c=dict(number=n,port=p,link=link,ir=ir,de=de,ssh=ssh,pair=secrets.token_hex(16))
+    name=RELEASES[n][2]
+    cache=ARCHIVES/name
+    print(f'{LABELS[n]}: public {ir}:{p} -> exit {de} loopback:{p}. Link TCP {link}.')
+    print('Restrict the link port to the exit IP at the firewall. Verify SSH host keys.')
+    print('Using local offline archive.' if cache.exists() else 'Trusted exit will download and verify '+name+' from GitHub.')
+    if input('Type INSTALL to proceed > ').strip()!='INSTALL':
+        return
+    call(c,'check')
+    if cache.exists():
+        data=cache.read_bytes()
+        if sha(data)+'  '+name not in (ARCHIVES/'SHA256SUMS').read_text().splitlines():
+            raise ValueError('Cached archive checksum mismatch')
+    else:
+        data=call(c,'download')
+    server,client=binaries(n,data)
+    files,args=deploy(n,'entry',c,server)
+    try:
+        call(c,'install',binary=base64.b64encode(client).decode(),files=files,args=args)
+    except BaseException:
+        print('Exit setup interrupted. Check both hosts with Status before retrying.')
+        raise
+    for _ in range(25):
+        if listener(c):
+            print('Entry engine owns the user port. Test the actual Xray profile now.')
+            return
+        time.sleep(1)
+    print('User listener not confirmed. Inspect logs on both hosts and link firewall.')
+
+def menu(n):
+    os.umask(0o077)
+    while True:
+        d,path,u=names(n,'entry')
+        print('\n'+LABELS[n]+' | Reverse TCP | Run on Iran')
+        print('1 Install pair   2 Status   3 Restart   4 Stop   5 Start   6 Logs   7 Remove pair   0 Back')
+        choice=input('Choice > ').strip()
+        if choice=='0':
+            return
+        if choice=='1':
+            install(n)
+            continue
+        op={'2':'status','3':'restart','4':'stop','5':'start','6':'logs','7':'remove'}.get(choice)
+        if not op:
+            continue
+        if not (d/'pair.json').is_file():
+            print('No v4 pair installed for this engine.')
+            continue
+        c=json.loads((d/'pair.json').read_text())
+        if c['number']!=n:
+            raise ValueError('Inconsistent local pair')
+        print(c['ir'],'->',c['de'],'user',c['port'],'link',c['link'])
+        if op=='remove' and input('Type REMOVE to delete both services and configs > ')!='REMOVE':
+            continue
+        if op in ('stop','remove'):
+            call(c,op)
+            service(n,'entry',c,op)
+        else:
+            print('Entry:',flush=True)
+            service(n,'entry',c,op)
+            if op=='status':
+                print('User port owned by entry:',listener(c))
+            print('Exit:',flush=True)
+            call(c,op)

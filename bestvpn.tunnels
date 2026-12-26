@@ -1,6 +1,6 @@
 #!/usr/bin/python3 -I
 # bestvpn.tunnels | managed entry menu
-"""Manage TCP Pilot, TLSWrapper and Atlax on a Linux entry host."""
+"""Manage seven TCP tunnels on a Linux entry host."""
 import hashlib
 import json
 import os
@@ -485,7 +485,18 @@ def atlax_menu():
         ask('Press Enter to continue')
 
 
+REVERSE_HASH='9cc2a5ec0c826fd4c72b44d7e39e2527eb35db50c53907ca78aacc3a2baf042f'
+def reverse_menu(n):
+    path=Path('/usr/local/lib/bestvpn.tunnels')/(REVERSE_HASH+'.py')
+    if digest(path)!=REVERSE_HASH:
+        raise RuntimeError('Unexpected reverse manager revision')
+    runpy.run_path(str(path))['menu'](n)
+
 TUNNELS = {
+    4: ('Molehill Reverse TCP', '[RUN ON IRAN]', lambda: reverse_menu(4)),
+    5: ('FRP Reverse TCP', '[RUN ON IRAN]', lambda: reverse_menu(5)),
+    6: ('Chisel Reverse TCP', '[RUN ON IRAN]', lambda: reverse_menu(6)),
+    7: ('GOST Reverse TCP + TLS', '[RUN ON IRAN]', lambda: reverse_menu(7)),
     1: ('TCP Pilot 2.3-beta', '[RUN ON IRAN]', pilot_menu),
     2: ('TLSWrapper Multi-link', '[RUN ON IRAN]', tw_menu),
     3: ('Atlax Multi-Link Reverse', '[RUN ON IRAN]', atlax_menu),
@@ -496,10 +507,10 @@ def main():
     if os.geteuid() != 0:
         raise RuntimeError('Run as root on the entry host.')
     while True:
-        heading('v3.3 beta   /   TCP tunnels')
+        heading('v4.0 beta   /   TCP tunnels')
         print('  Install the offline package on the IRAN host for all options.')
-        for n,(name,note,_) in TUNNELS.items():
-            option(n,name,note,{1:91,2:92,3:94}[n])
+        for n,(name,note,_) in sorted(TUNNELS.items()):
+            option(n,name,note,{1:91,2:92,3:94,4:93,5:95,6:96,7:97}[n])
         option(0,'Exit','')
         selected = ask('Choice')
         if selected == '0':
