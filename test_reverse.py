@@ -25,6 +25,12 @@ def test(n,live,root):
     entry.mkdir()
     exitdir.mkdir()
     c=dict(ir='127.0.0.1',port=32871,link=32701)
+    if n==7:
+        with socket.socket() as busy:
+            busy.bind(('127.0.0.1',0))
+            c['gost_ports']=r.gost_ports(c['port'],c['link'])
+            assert not {c['port'],c['link'],busy.getsockname()[1]} & set(c['gost_ports'])
+            assert not {31001,31002} & set(r.gost_ports(31001,31002))
     with ExitStack() as stack:
         if live:
             name=r.RELEASES[n][2]
@@ -50,6 +56,22 @@ def test(n,live,root):
             assert tomllib.loads(k['client.toml'])['client']['data']['tunnels']==8
         if n in (5,7):
             sp.run(['openssl','verify','-verify_ip',c['ir'],'-CAfile',entry/'server.crt',exitdir/'server.crt'],check=True)
+        if n==7:
+            relay,front=json.loads(s['server.json'])['services']
+            cfg=json.loads(k['client.json'])
+            assert relay['listener']['type']=='tls' and relay['handler']['metadata']['bind']
+            assert front['addr']=='0.0.0.0:32871'
+            assert front['forwarder']['selector']['strategy']=='round'
+            addresses=[x['addr'] for x in front['forwarder']['nodes']]
+            assert len(set(addresses))==len(cfg['services'])==64
+            assert addresses==[x['addr'] for x in cfg['services']]
+            assert all(x['listener']=={'type':'rtcp','chain':'link'} and
+                       x['forwarder']['nodes'][0]['addr']=='127.0.0.1:32871' for x in cfg['services'])
+            assert cfg['chains'][0]['hops'][0]['nodes'][0]['dialer']['tls']['secure']
+            sockets=''.join(f'LISTEN 0 128 {x} *:* users:((engine,pid=22,fd=4))\n' for x in addresses)
+            for count,output in [(64,sockets),(63,sockets.replace('pid=22,','pid=222,',1)),(0,'')]:
+                with patch.object(r.sp,'check_output',side_effect=['22',output]):
+                    assert r.gost_ready(c)==count
         if not live:
             return
         backend=stack.enter_context(socket.socket())
@@ -73,6 +95,13 @@ def test(n,live,root):
             env['AUTH']=k['auth.env'].strip().split('=',1)[1]
         client=sp.Popen(['./engine',*b.split()],cwd=exitdir,env=env,stdout=log,stderr=log)
         stack.callback(cleanup,client)
+        if n==7:
+            for _ in range(100):
+                if r.gost_ready(c,str(server.pid))==64:
+                    break
+                time.sleep(.25)
+            else:
+                raise RuntimeError('Incomplete GOST pool')
         for i in range(25):
             try:
                 conn=socket.create_connection(('127.0.0.1',32871),timeout=5)

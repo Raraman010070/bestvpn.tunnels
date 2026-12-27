@@ -523,7 +523,7 @@ def atlax_menu():
         ask('Press Enter to continue')
 
 
-REVERSE_HASH='8de3b25da0e4f11957bbd9405e2b8df75e2935343e73c5c2e0cd92a7ff5473c6'
+REVERSE_HASH='94216958f3052141f3f145df8bdc3226353125f44d0394d5850f77456d046b8d'
 def reverse_menu(n):
     path=Path('/usr/local/lib/bestvpn.tunnels')/(REVERSE_HASH+'.py')
     if digest(path)!=REVERSE_HASH:
@@ -534,7 +534,7 @@ TUNNELS = {
     4: ('Molehill Reverse TCP', '[RUN ON IRAN]', lambda: reverse_menu(4)),
     5: ('FRP Reverse TCP', '[RUN ON IRAN]', lambda: reverse_menu(5)),
     6: ('Chisel Reverse TCP', '[RUN ON IRAN]', lambda: reverse_menu(6)),
-    7: ('GOST Reverse TCP + TLS', '[RUN ON IRAN]', lambda: reverse_menu(7)),
+    7: ('GOST 64-Link TCP + TLS', '[RUN ON IRAN]', lambda: reverse_menu(7)),
     1: ('TCP Pilot 2.3-beta', '[RUN ON IRAN]', pilot_menu),
     2: ('TLSWrapper Multi-link', '[RUN ON IRAN]', tw_menu),
     3: ('Atlax Multi-Link Reverse', '[RUN ON IRAN]', atlax_menu),
@@ -679,7 +679,8 @@ def show_links():
         if unit not in live or (n,peer) in shown:
             continue
         shown.add((n,peer))
-        print('  Active tunnel: '+TUNNELS[n][0]+'   |   Exit IPv4: '+peer+'   [TCP CONNECTED]')
+        label='GOST Reverse TCP + TLS' if n==7 else TUNNELS[n][0]
+        print('  Active tunnel: '+label+'   |   Exit IPv4: '+peer+'   [TCP CONNECTED]')
     if not shown:
         print('  Active tunnel: --   |   Exit IPv4: --   [NOT CONNECTED]')
     for n,unit,peer,link in sorted(rows):
@@ -694,7 +695,7 @@ def main():
         raise RuntimeError('Run as root on the entry host.')
     while True:
         ENTRY_IP=detect_entry()
-        heading('v4.0.6 beta   /   TCP tunnels')
+        heading('v4.0.7 beta   /   TCP tunnels')
         print('  Iran IPv4:',ENTRY_IP or 'enter manually (no unique public address detected)')
         show_links()
         print('  Install the offline package on the IRAN host for all options.')

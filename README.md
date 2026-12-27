@@ -1,4 +1,4 @@
-# bestvpn.tunnels · v4.0.6 beta
+# bestvpn.tunnels · v4.0.7 beta
 
 Telegram ID : [https://t.me/raman_cv](https://t.me/raman_cv)
 
@@ -42,7 +42,7 @@ IPv4 replies with `sysctl -w net.ipv4.icmp_echo_ignore_all=0`.
 | 4 | Molehill 1.0.0 | Noise control, TCP pool of 8 | 45171 |
 | 5 | FRP 0.72.1 | TCP + TLS, token | 7000 |
 | 6 | Chisel 1.13.1 | SSH over WebSocket, pinned fingerprint | 7000 |
-| 7 | GOST 3.3.3 | Relay + TLS, authenticated remote bind | 7001 |
+| 7 | GOST 3.3.3 | 64 reverse TCP links, authenticated Relay + TLS | 7001 |
 
 Run on Iran. The exit initiates all four links. Requires **Linux amd64**, root,
 systemd, useradd, OpenSSL, Python 3.10+ and ssh on the entry, SSH root access
@@ -66,13 +66,27 @@ fails, inspect both logs and check the two firewall rules. A failed exit install
 may leave the entry ready for inspection. Use Remove pair before reinstall.
 TLS certificates for FRP and GOST last 825 days. Reinstall before expiry.
 
+### GOST 64-link mode
+
+New option 7 pairs distribute incoming TCP connections round robin over 64
+reverse TLS links. Each connection stays on one link. The exit connects to the
+same entry link port for all 64 links. The entry selects 64 unused loopback
+ports from 31001–32000, skipping the user and link ports. Keep these private.
+No extra firewall openings or separate load balancer are required.
+
+Status shows how many loopback listeners the entry engine owns. Installation
+waits for all 64 and the public listener. Test with your Xray profile as well.
+Updating the menu preserves existing single-link pairs. To migrate, record
+the addresses and ports, schedule downtime, remove the old pair with option
+7 → 7 and install with 7 → 1. This regenerates credentials and certificates.
+
 ### ZIP variants
 
 * The manager ZIP includes the original three bundles. Options 4–7 fetch their
   selected release once per install on the exit using official release digests.
   No GitHub access is needed from Iran. Launch with the actual manager ZIP name.
 * For zero downloads on both servers, run
-  `python3 -I bestvpn.tunnels-v4.0.6-manager.zip build` on a connected Linux host
+  `python3 -I bestvpn.tunnels-v4.0.7-manager.zip build` on a connected Linux host
   or run `python3 -I build-offline.py` from this checkout. Transfer the resulting
   `bestvpn.tunnels-v4.0-beta.zip` to Iran. Check its SHA256 over a trusted channel.
   The Offline package workflow also builds this ZIP and runs loopback tests.

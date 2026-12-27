@@ -58,6 +58,24 @@ def certificates(d,ip):
             '-subj','/CN='+ip,'-addext','subjectAltName=IP:'+ip,
             '-keyout',d/'server.key','-out',d/'server.crt'],check=True,stderr=sp.DEVNULL)
 
+GOST_LINKS=64
+
+def gost_ports(public,link):
+    """Select private ports below the usual ephemeral range, only on entry."""
+    ports=[]
+    for port in range(31001,32001):
+        if port in (public,link):
+            continue
+        try:
+            with socket.socket() as sock:
+                sock.bind(('127.0.0.1',port))
+        except OSError:
+            continue
+        ports.append(port)
+        if len(ports)==GOST_LINKS:
+            return ports
+    raise RuntimeError('Need 64 free loopback ports in 31001-32000 on Iran.')
+
 def configs(n,c,d):
     ir,link,p=c['ir'],c['link'],c['port']
     token=secrets.token_hex(32)
@@ -128,15 +146,25 @@ remotePort = {p}
         certificates(d,ir)
         client['server.crt']=(d/'server.crt').read_text()
         auth={'username':'bestvpn','password':token}
-        server['server.json']=json.dumps({'services':[{'name':'relay','addr':f'0.0.0.0:{link}',
-            'handler':{'type':'relay','auth':auth,'metadata':{'bind':True}},
-            'listener':{'type':'tls','tls':{'certFile':'server.crt','keyFile':'server.key'}}}]})
+        relay={'name':'relay','addr':f'0.0.0.0:{link}',
+               'handler':{'type':'relay','auth':auth,'metadata':{'bind':True}},
+               'listener':{'type':'tls','tls':{'certFile':'server.crt','keyFile':'server.key'}}}
         node={'name':'entry','addr':f'{ir}:{link}','connector':{'type':'relay','auth':auth},
               'dialer':{'type':'tls','tls':{'secure':True,'serverName':ir,'caFile':'server.crt'}}}
-        service={'name':'reverse','addr':f'0.0.0.0:{p}','handler':{'type':'rtcp'},
-             'listener':{'type':'rtcp','chain':'link'},
-             'forwarder':{'nodes':[{'name':'xray','addr':f'127.0.0.1:{p}'}]}}
-        client['client.json']=json.dumps({'services':[service],'chains':[{'name':'link',
+        targets=[]
+        services=[]
+        for i,port in enumerate(c['gost_ports'],1):
+            addr=f'127.0.0.1:{port}'
+            name=f'reverse-{i:02d}'
+            targets.append({'name':name,'addr':addr})
+            services.append({'name':name,'addr':addr,'handler':{'type':'rtcp'},
+                'listener':{'type':'rtcp','chain':'link'},
+                'forwarder':{'nodes':[{'name':'xray','addr':f'127.0.0.1:{p}'}]}})
+        front={'name':'users','addr':f'0.0.0.0:{p}','listener':{'type':'tcp'},
+               'handler':{'type':'tcp'},'forwarder':{'nodes':targets,
+               'selector':{'strategy':'round','maxFails':1,'failTimeout':'5s'}}}
+        server['server.json']=json.dumps({'services':[relay,front]})
+        client['client.json']=json.dumps({'services':services,'chains':[{'name':'link',
             'hops':[{'name':'hop','nodes':[node]}]}]})
         a,b='-C server.json','-C client.json'
     return server,client,a,b
@@ -294,6 +322,18 @@ def listener(c):
     out=sp.check_output(['ss','-Hlnpt','sport = :'+str(c['port'])],text=True)
     return pid!='0' and 'pid='+pid+',' in out
 
+def gost_ready(c,pid=None):
+    unit=names(7,'entry')[2]
+    if pid is None:
+        pid=sp.check_output(['systemctl','show',unit,'-p','MainPID','--value'],text=True).strip()
+    if not pid or pid=='0':
+        return 0
+    expected={f'127.0.0.1:{p}' for p in c['gost_ports']}
+    sockets=sp.check_output(['ss','-Hlnpt'],text=True)
+    owned={line.split()[3] for line in sockets.splitlines()
+           if 'pid='+pid+',' in line and len(line.split())>=5}
+    return len(expected & owned)
+
 def check_entry(ir,p,link):
     try:
         with socket.socket() as sock:
@@ -329,6 +369,9 @@ def install(n,entry_prompt=None):
     ssh=int(raw)
     c=dict(number=n,port=p,link=link,ir=ir,de=de,ssh=ssh,pair=secrets.token_hex(16))
     name=RELEASES[n][2]
+    if n==7:
+        c['gost_ports']=gost_ports(p,link)
+        print('GOST: 64 reverse TLS links, round robin. Keep loopback ports private.')
     cache=ARCHIVES/name
     print(f'{LABELS[n]}: public {ir}:{p} -> exit {de} loopback:{p}. Link TCP {link}.')
     print('Restrict the link port to the exit IP at the firewall. Verify SSH host keys.')
@@ -354,6 +397,15 @@ def install(n,entry_prompt=None):
     except BaseException:
         print('Exit setup interrupted. Check both hosts with Status before retrying.')
         raise
+    if n==7:
+        print('[6/6] Waiting for all GOST reverse binds...',flush=True)
+        for _ in range(60):
+            ready=gost_ready(c)
+            if ready==GOST_LINKS and listener(c):
+                print('SUCCESS: User port and 64/64 GOST reverse binds ready. Test Xray now.')
+                return
+            time.sleep(1)
+        raise RuntimeError(f'GOST not ready ({ready}/64 binds). Check Status and Logs on both hosts.')
     print('[6/6] Waiting for entry listener...',flush=True)
     for _ in range(25):
         if listener(c):
@@ -406,5 +458,10 @@ def menu(n,entry_prompt=None):
             service(n,'entry',c,op)
             if op=='status':
                 print('User port owned by entry:',listener(c))
+                if n==7:
+                    if 'gost_ports' in c:
+                        print(f"GOST loopback binds ready: {gost_ready(c)}/{len(c['gost_ports'])}")
+                    else:
+                        print('Legacy single-link GOST pair')
             print('Exit:',flush=True)
             call(c,op)
