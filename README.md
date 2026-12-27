@@ -1,4 +1,4 @@
-# bestvpn.tunnels · v4.0.4 beta
+# bestvpn.tunnels · v4.0.5 beta
 
 Seven TCP tunnel managers in one English menu. Run all seven installers on the
 **Iran entry server**, not the exit server. The exit needs SSH access from Iran
@@ -23,7 +23,7 @@ pairs keep their saved addresses. The installer reports port conflicts before SS
 ## Option 8 — toggle ping
 
 Select 8 to toggle local IPv4 ICMP echo replies. The label switches between
-“closing ping” and “enable ping”. Select 8 again to reverse the change.
+“closing ping” and “enable ping”. Select 8 again to reverse the change. There is no extra Enter prompt between choices.
 The menu shows the current reply status. This can affect ping-based monitoring.
 It does not change IPv6, the exit host, or persistent configuration. Restore
 IPv4 replies with `sysctl -w net.ipv4.icmp_echo_ignore_all=0`.
@@ -65,7 +65,7 @@ TLS certificates for FRP and GOST last 825 days. Reinstall before expiry.
   selected release once per install on the exit using official release digests.
   No GitHub access is needed from Iran. Launch with the actual manager ZIP name.
 * For zero downloads on both servers, run
-  `python3 -I bestvpn.tunnels-v4.0.4-manager.zip build` on a connected Linux host
+  `python3 -I bestvpn.tunnels-v4.0.5-manager.zip build` on a connected Linux host
   or run `python3 -I build-offline.py` from this checkout. Transfer the resulting
   `bestvpn.tunnels-v4.0-beta.zip` to Iran. Check its SHA256 over a trusted channel.
   The Offline package workflow also builds this ZIP and runs loopback tests.

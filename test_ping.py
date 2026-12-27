@@ -27,6 +27,16 @@ class PingMenu(unittest.TestCase):
             self.exercise(f,['8','','0'])
             self.assertEqual(f.read_text(),'0\n')
 
+    def test_consecutive_choices(self):
+        for start in ('0','1'):
+            with tempfile.TemporaryDirectory() as d:
+                f=Path(d)/'setting'
+                f.write_text(start)
+                result=self.exercise(f,['8','8','0'])
+                self.assertEqual(f.read_text().strip(),start)
+                for value in ('0','1'):
+                    self.assertEqual(result.count('icmp_echo_ignore_all='+value),1)
+
     def test_unknown(self):
         with tempfile.TemporaryDirectory() as d:
             f=Path(d)/'setting'

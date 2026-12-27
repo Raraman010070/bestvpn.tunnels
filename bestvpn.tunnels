@@ -555,20 +555,19 @@ def toggle_ping():
         if PING_SETTING.read_text().strip() != target:
             raise RuntimeError('Kernel did not confirm the change.')
     except (OSError, RuntimeError) as exc:
-        print('FAILED: Could not toggle IPv4 ping replies:', exc)
-    else:
-        status = 'enabled' if target == '0' else 'disabled'
-        print(f'IPv4 ping replies {status} on this server. Runtime only.')
-    ask('Press Enter to return')
+        return f'FAILED: Could not toggle IPv4 ping replies: {exc}'
+    status = 'enabled' if target == '0' else 'disabled'
+    return f'IPv4 replies {status} locally (icmp_echo_ignore_all={target}). Runtime only.'
 
 
 def main():
     global ENTRY_IP
+    notice = ''
     if os.geteuid() != 0:
         raise RuntimeError('Run as root on the entry host.')
     while True:
         ENTRY_IP=detect_entry()
-        heading('v4.0.4 beta   /   TCP tunnels')
+        heading('v4.0.5 beta   /   TCP tunnels')
         print('  Iran IPv4:',ENTRY_IP or 'enter manually (no unique public address detected)')
         print('  Install the offline package on the IRAN host for all options.')
         for n,(name,note,_) in sorted(TUNNELS.items()):
@@ -577,11 +576,14 @@ def main():
         label = {'enabled':'closing ping', 'disabled':'enable ping'}.get(status,'toggle ping')
         option(8,label,f'[LOCAL IPv4 replies: {status}]',93)
         option(0,'Exit','')
+        if notice:
+            print(notice)
+            notice = ''
         selected = ask('Choice')
         if selected == '0':
             return
         if selected == '8':
-            toggle_ping()
+            notice = toggle_ping()
             continue
         if not selected.isdecimal() or int(selected) not in TUNNELS:
             print('Unknown choice.')
