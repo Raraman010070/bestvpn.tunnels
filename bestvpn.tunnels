@@ -523,7 +523,7 @@ def atlax_menu():
         ask('Press Enter to continue')
 
 
-REVERSE_HASH='20bda99e0751d4c7e4f52c8f4b64e87a60d28bce84a3206a1c217800bee6ac98'
+REVERSE_HASH='9680be240d96546f63f3babc0c6793d601f71a4bcf8b019a0bcc4b7e97431831'
 def reverse_menu(n):
     path=Path('/usr/local/lib/bestvpn.tunnels')/(REVERSE_HASH+'.py')
     if digest(path)!=REVERSE_HASH:
@@ -695,7 +695,7 @@ def main():
         raise RuntimeError('Run as root on the entry host.')
     while True:
         ENTRY_IP=detect_entry()
-        heading('v4.0.8 beta   /   TCP tunnels')
+        heading('v4.0.9 beta   /   TCP tunnels')
         print('  Iran IPv4:',ENTRY_IP or 'enter manually (no unique public address detected)')
         show_links()
         print('  Install the offline package on the IRAN host for all options.')

@@ -1,5 +1,5 @@
 """BestVPN reverse TCP managers. SSH is used only for administration."""
-import base64, gzip, hashlib, io, ipaddress, json, os, platform, re, secrets
+import errno, base64, gzip, hashlib, io, ipaddress, json, os, platform, re, secrets
 import shutil, socket, subprocess as sp, sys, tarfile, tempfile, time, urllib.request
 from pathlib import Path
 
@@ -367,13 +367,22 @@ def check_entry(ir,ports,link):
     except OSError as exc:
         print(f'WARNING: {ir} is not locally bindable ({exc}). Check entry IP or NAT before confirming.')
     for role,port in [('user',p) for p in ports]+[('link',link)]:
+        # Match Go TCP listeners on Linux. Never share a live listening port.
         try:
             with socket.socket() as sock:
+                sock.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
                 sock.bind(('0.0.0.0',port))
         except OSError as exc:
-            if shutil.which('ss'):
-                sp.run(['ss','-lntp','sport = :'+str(port)])
-            raise RuntimeError(f'Iran {role} TCP port {port}: {exc}. No SSH connection attempted.') from exc
+            detail=''
+            if exc.errno==errno.EADDRINUSE and shutil.which('ss'):
+                result=sp.run(['ss','-Hantp','sport = :'+str(port)],capture_output=True,text=True)
+                rows=result.stdout.splitlines()
+                listeners=[row for row in rows if row.startswith('LISTEN')]
+                for row in (listeners or rows)[:5]:
+                    print(row)
+                if result.returncode==0 and not listeners:
+                    detail=' No TCP listener detected. Retry after the local sockets close.'
+            raise RuntimeError(f'Iran {role} TCP port {port}: {exc}.{detail} No SSH connection attempted.') from exc
         print(f'  Iran {role} TCP port {port} available',flush=True)
 
 def install(n,entry_prompt=None):

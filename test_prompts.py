@@ -33,6 +33,31 @@ class Prompts(unittest.TestCase):
             r.preflight(7,c)
             self.assertEqual([x.args[0][1] for x in connect.call_args_list],c['ports'])
 
+    def test_closing_connection(self):
+        with socket.socket() as server, socket.socket() as client:
+            server.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+            server.bind(('127.0.0.1',0))
+            server.listen()
+            p=server.getsockname()[1]
+            client.connect(server.getsockname())
+            conn,_=server.accept()
+            with conn:
+                server.close()
+                conn.shutdown(socket.SHUT_WR)
+                self.assertEqual(client.recv(1),b'')
+                with socket.socket() as strict:
+                    with self.assertRaises(OSError):
+                        strict.bind(('0.0.0.0',p))
+                r.check_entry('127.0.0.1',[p],0)
+
+    def test_active_reusable_listener(self):
+        with socket.socket() as server:
+            server.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+            server.bind(('127.0.0.1',0))
+            server.listen()
+            with self.assertRaises(RuntimeError):
+                r.check_entry('127.0.0.1',[server.getsockname()[1]],0)
+
     def test_used_port(self):
         with socket.socket() as sock:
             sock.bind(('0.0.0.0',0))

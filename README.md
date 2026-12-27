@@ -1,4 +1,4 @@
-# bestvpn.tunnels · v4.0.8 beta
+# bestvpn.tunnels · v4.0.9 beta
 
 Telegram ID : [https://t.me/raman_cv](https://t.me/raman_cv)
 
@@ -26,6 +26,10 @@ The main menu suggests the entry IPv4 using local Linux routing and interface da
 Press Enter to accept the bracketed address on new installs, or type another IPv4.
 If the public address is ambiguous or behind NAT, enter it manually. Existing
 pairs keep their saved addresses. The installer reports port conflicts before SSH.
+
+The entry TCP check uses SO_REUSEADDR for reusable closing connections.
+An active listener still blocks installation. If the kernel still rejects
+the bind, the check shows local socket states before any SSH attempt.
 
 ## Option 8 — toggle ping
 
@@ -90,7 +94,7 @@ the addresses and ports, schedule downtime, remove the old pair with option
   selected release once per install on the exit using official release digests.
   No GitHub access is needed from Iran. Launch with the actual manager ZIP name.
 * For zero downloads on both servers, run
-  `python3 -I bestvpn.tunnels-v4.0.8-manager.zip build` on a connected Linux host
+  `python3 -I bestvpn.tunnels-v4.0.9-manager.zip build` on a connected Linux host
   or run `python3 -I build-offline.py` from this checkout. Transfer the resulting
   `bestvpn.tunnels-v4.0-beta.zip` to Iran. Check its SHA256 over a trusted channel.
   The Offline package workflow also builds this ZIP and runs loopback tests.
