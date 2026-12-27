@@ -294,21 +294,39 @@ def listener(c):
     out=sp.check_output(['ss','-Hlnpt','sport = :'+str(c['port'])],text=True)
     return pid!='0' and 'pid='+pid+',' in out
 
-def install(n):
+def check_entry(ir,p,link):
+    try:
+        with socket.socket() as sock:
+            sock.bind((ir,0))
+    except OSError as exc:
+        print(f'WARNING: {ir} is not locally bindable ({exc}). Check entry IP or NAT before confirming.')
+    for role,port in [('user',p),('link',link)]:
+        try:
+            with socket.socket() as sock:
+                sock.bind(('0.0.0.0',port))
+        except OSError as exc:
+            if shutil.which('ss'):
+                sp.run(['ss','-lntp','sport = :'+str(port)])
+            raise RuntimeError(f'Iran {role} TCP port {port}: {exc}. No SSH connection attempted.') from exc
+        print(f'  Iran {role} TCP port {port} available',flush=True)
+
+def install(n,entry_prompt=None):
     require_free(n,'entry')
-    ir=str(ipaddress.IPv4Address(input('Iran IPv4 > ').strip()))
+    ir=str(ipaddress.IPv4Address(entry_prompt() if entry_prompt else input('Iran IPv4 > ').strip()))
     de=str(ipaddress.IPv4Address(input('Exit IPv4 > ').strip()))
     if ir==de:
         raise ValueError('Hosts must differ')
     p=get_port('User TCP port')
     link=get_port(f'Link TCP port [{45171 if n==4 else 7001 if n==7 else 7000}]',
                   45171 if n==4 else 7001 if n==7 else 7000)
-    ssh=int(input('Exit SSH port [22] > ').strip() or '22')
-    if not 1<=ssh<=65535 or p==link:
-        raise ValueError('Check SSH and link ports')
-    for port in (p,link):
-        with socket.socket() as s:
-            s.bind(('0.0.0.0',port))
+    if p==link:
+        raise ValueError(f'User and link ports are both {p}. Choose another link port.')
+    print('[1/6] Checking Iran IPv4 and local ports...',flush=True)
+    check_entry(ir,p,link)
+    raw=input('Exit SSH port [22] > ').strip() or '22'
+    if not raw.isdecimal() or not 1<=int(raw)<=65535:
+        raise ValueError('Exit SSH port must be 1-65535.')
+    ssh=int(raw)
     c=dict(number=n,port=p,link=link,ir=ir,de=de,ssh=ssh,pair=secrets.token_hex(16))
     name=RELEASES[n][2]
     cache=ARCHIVES/name
@@ -316,8 +334,11 @@ def install(n):
     print('Restrict the link port to the exit IP at the firewall. Verify SSH host keys.')
     print('Using local offline archive.' if cache.exists() else 'Trusted exit will download and verify '+name+' from GitHub.')
     if input('Type INSTALL to proceed > ').strip()!='INSTALL':
+        print('CANCELLED: INSTALL was not entered. No changes.')
         return
+    print('[2/6] Checking SSH and exit loopback TCP port...',flush=True)
     call(c,'check')
+    print('[3/6] Verifying local archive...' if cache.exists() else '[3/6] Downloading and verifying release on exit...',flush=True)
     if cache.exists():
         data=cache.read_bytes()
         if sha(data)+'  '+name not in (ARCHIVES/'SHA256SUMS').read_text().splitlines():
@@ -325,20 +346,23 @@ def install(n):
     else:
         data=call(c,'download')
     server,client=binaries(n,data)
+    print('[4/6] Configuring entry service...',flush=True)
     files,args=deploy(n,'entry',c,server)
     try:
+        print('[5/6] Configuring exit service over SSH...',flush=True)
         call(c,'install',binary=base64.b64encode(client).decode(),files=files,args=args)
     except BaseException:
         print('Exit setup interrupted. Check both hosts with Status before retrying.')
         raise
+    print('[6/6] Waiting for entry listener...',flush=True)
     for _ in range(25):
         if listener(c):
-            print('Entry engine owns the user port. Test the actual Xray profile now.')
+            print('SUCCESS: Entry engine owns the user port. Test the actual Xray profile now.')
             return
         time.sleep(1)
-    print('User listener not confirmed. Inspect logs on both hosts and link firewall.')
+    raise RuntimeError('User listener not confirmed. Inspect logs on both hosts and link firewall.')
 
-def menu(n):
+def menu(n,entry_prompt=None):
     os.umask(0o077)
     while True:
         d,path,u=names(n,'entry')
@@ -348,7 +372,17 @@ def menu(n):
         if choice=='0':
             return
         if choice=='1':
-            install(n)
+            try:
+                install(n,entry_prompt)
+            except (EOFError,KeyboardInterrupt):
+                raise
+            except (sp.CalledProcessError,sp.TimeoutExpired) as exc:
+                # The SSH command contains embedded Python. Never dump argv.
+                print('FAILED:', 'command timed out' if isinstance(exc,sp.TimeoutExpired)
+                      else f'command exited with code {exc.returncode}. See details above.')
+            except Exception as exc:
+                print('FAILED:',exc)
+            input('Press Enter to return to this tunnel menu > ')
             continue
         op={'2':'status','3':'restart','4':'stop','5':'start','6':'logs','7':'remove'}.get(choice)
         if not op:

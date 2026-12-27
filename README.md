@@ -1,4 +1,4 @@
-# bestvpn.tunnels · v4.0 beta
+# bestvpn.tunnels · v4.0.2 beta
 
 Seven TCP tunnel managers in one English menu. Run all seven installers on the
 **Iran entry server**, not the exit server. The exit needs SSH access from Iran
@@ -14,6 +14,11 @@ Enable the relevant TCP inbounds in Xray on the exit first. The user-facing
 port number must be identical on Iran and Xray. The separate inter-server port
 is not part of the user profile. Configure firewalls explicitly; keep SSH
 accessible from your administration network. Do not expose private keys.
+
+The main menu suggests the entry IPv4 using local Linux routing and interface data.
+Press Enter to accept the bracketed address on new installs, or type another IPv4.
+If the public address is ambiguous or behind NAT, enter it manually. Existing
+pairs keep their saved addresses. The installer reports port conflicts before SSH.
 
 ## Options 4–7
 
@@ -52,7 +57,7 @@ TLS certificates for FRP and GOST last 825 days. Reinstall before expiry.
   selected release once per install on the exit using official release digests.
   No GitHub access is needed from Iran. Launch with the actual manager ZIP name.
 * For zero downloads on both servers, run
-  `python3 -I bestvpn.tunnels-v4.0-manager.zip build` on a connected Linux host
+  `python3 -I bestvpn.tunnels-v4.0.2-manager.zip build` on a connected Linux host
   or run `python3 -I build-offline.py` from this checkout. Transfer the resulting
   `bestvpn.tunnels-v4.0-beta.zip` to Iran. Check its SHA256 over a trusted channel.
   The Offline package workflow also builds this ZIP and runs loopback tests.
