@@ -399,6 +399,8 @@ def menu(n,entry_prompt=None):
         if op in ('stop','remove'):
             call(c,op)
             service(n,'entry',c,op)
+            if op=='remove':
+                return
         else:
             print('Entry:',flush=True)
             service(n,'entry',c,op)
