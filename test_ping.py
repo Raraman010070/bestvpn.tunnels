@@ -20,7 +20,19 @@ class PingMenu(unittest.TestCase):
             result=self.exercise(f,['8','','8','','0'])
             self.assertIn('replies: enabled',result)
             self.assertIn('replies: disabled',result)
+            self.assertIn('enable ping',result)
+            self.assertEqual(f.read_text(),'0\n')
+            self.exercise(f,['8','','0'])
             self.assertEqual(f.read_text(),'1\n')
+            self.exercise(f,['8','','0'])
+            self.assertEqual(f.read_text(),'0\n')
+
+    def test_unknown(self):
+        with tempfile.TemporaryDirectory() as d:
+            f=Path(d)/'setting'
+            f.write_text('other')
+            self.assertIn('FAILED:',self.exercise(f,['8','','0']))
+            self.assertEqual(f.read_text(),'other')
 
     def test_error(self):
         with tempfile.TemporaryDirectory() as d:

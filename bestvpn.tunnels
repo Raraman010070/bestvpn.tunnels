@@ -545,16 +545,20 @@ def ping_status():
         return 'unavailable'
 
 
-def close_ping():
+def toggle_ping():
     try:
-        PING_SETTING.write_text('1\n')
-        if PING_SETTING.read_text().strip() != '1':
+        current = PING_SETTING.read_text().strip()
+        if current not in ('0', '1'):
+            raise RuntimeError('Unknown kernel value. No change made.')
+        target = '1' if current == '0' else '0'
+        PING_SETTING.write_text(target + '\n')
+        if PING_SETTING.read_text().strip() != target:
             raise RuntimeError('Kernel did not confirm the change.')
     except (OSError, RuntimeError) as exc:
-        print('FAILED: Could not disable IPv4 ping replies:', exc)
+        print('FAILED: Could not toggle IPv4 ping replies:', exc)
     else:
-        print('IPv4 ping replies disabled on this server. Runtime only.')
-        print('To restore replies: sysctl -w net.ipv4.icmp_echo_ignore_all=0')
+        status = 'enabled' if target == '0' else 'disabled'
+        print(f'IPv4 ping replies {status} on this server. Runtime only.')
     ask('Press Enter to return')
 
 
@@ -564,18 +568,20 @@ def main():
         raise RuntimeError('Run as root on the entry host.')
     while True:
         ENTRY_IP=detect_entry()
-        heading('v4.0.3 beta   /   TCP tunnels')
+        heading('v4.0.4 beta   /   TCP tunnels')
         print('  Iran IPv4:',ENTRY_IP or 'enter manually (no unique public address detected)')
         print('  Install the offline package on the IRAN host for all options.')
         for n,(name,note,_) in sorted(TUNNELS.items()):
             option(n,name,note,{1:91,2:92,3:94,4:93,5:95,6:96,7:97}[n])
-        option(8,'closing ping',f'[LOCAL IPv4 replies: {ping_status()}]',93)
+        status = ping_status()
+        label = {'enabled':'closing ping', 'disabled':'enable ping'}.get(status,'toggle ping')
+        option(8,label,f'[LOCAL IPv4 replies: {status}]',93)
         option(0,'Exit','')
         selected = ask('Choice')
         if selected == '0':
             return
         if selected == '8':
-            close_ping()
+            toggle_ping()
             continue
         if not selected.isdecimal() or int(selected) not in TUNNELS:
             print('Unknown choice.')
