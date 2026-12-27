@@ -60,11 +60,26 @@ def certificates(d,ip):
 
 GOST_LINKS=64
 
+def user_ports(c):
+    return c.get('ports',[c['port']])
+
+def parse_gost_ports(raw):
+    parts=[field.strip() for field in raw.split(',')]
+    if len(parts)>GOST_LINKS or any(not re.fullmatch('[0-9]{1,5}',x) for x in parts):
+        raise ValueError('Enter 1-64 comma-separated TCP ports, e.g. 41680,42760.')
+    ports=list(map(int,parts))
+    if any(not 1024<=x<=65535 for x in ports):
+        raise ValueError('Use ports 1024-65535')
+    if len(set(ports))!=len(ports):
+        raise ValueError('Duplicate TCP port.')
+    return ports
+
 def gost_ports(public,link):
     """Select private ports below the usual ephemeral range, only on entry."""
+    reserved=set([public] if isinstance(public,int) else public) | {link}
     ports=[]
     for port in range(31001,32001):
-        if port in (public,link):
+        if port in reserved:
             continue
         try:
             with socket.socket() as sock:
@@ -151,19 +166,22 @@ remotePort = {p}
                'listener':{'type':'tls','tls':{'certFile':'server.crt','keyFile':'server.key'}}}
         node={'name':'entry','addr':f'{ir}:{link}','connector':{'type':'relay','auth':auth},
               'dialer':{'type':'tls','tls':{'secure':True,'serverName':ir,'caFile':'server.crt'}}}
-        targets=[]
+        public=user_ports(c)
+        targets={port:[] for port in public}
         services=[]
         for i,port in enumerate(c['gost_ports'],1):
             addr=f'127.0.0.1:{port}'
             name=f'reverse-{i:02d}'
-            targets.append({'name':name,'addr':addr})
+            destination=public[(i-1)%len(public)]
+            targets[destination].append({'name':name,'addr':addr})
             services.append({'name':name,'addr':addr,'handler':{'type':'rtcp'},
                 'listener':{'type':'rtcp','chain':'link'},
-                'forwarder':{'nodes':[{'name':'xray','addr':f'127.0.0.1:{p}'}]}})
-        front={'name':'users','addr':f'0.0.0.0:{p}','listener':{'type':'tcp'},
-               'handler':{'type':'tcp'},'forwarder':{'nodes':targets,
+                'forwarder':{'nodes':[{'name':'xray','addr':f'127.0.0.1:{destination}'}]}})
+        fronts=[{'name':f'users-{port}','addr':f'0.0.0.0:{port}','listener':{'type':'tcp'},
+               'handler':{'type':'tcp'},'forwarder':{'nodes':group,
                'selector':{'strategy':'round','maxFails':1,'failTimeout':'5s'}}}
-        server['server.json']=json.dumps({'services':[relay,front]})
+               for port,group in targets.items()]
+        server['server.json']=json.dumps({'services':[relay,*fronts]})
         client['client.json']=json.dumps({'services':services,'chains':[{'name':'link',
             'hops':[{'name':'hop','nodes':[node]}]}]})
         a,b='-C server.json','-C client.json'
@@ -283,8 +301,12 @@ def deploy(n,side,c,binary,files=None,args=None):
 
 def preflight(n,c):
     require_free(n,'exit')
-    with socket.create_connection(('127.0.0.1',c['port']),timeout=4):
-        pass
+    for port in user_ports(c):
+        try:
+            with socket.create_connection(('127.0.0.1',port),timeout=4):
+                pass
+        except OSError as exc:
+            raise RuntimeError(f'Exit TCP 127.0.0.1:{port} unavailable: {exc}') from exc
 
 def peer():
     os.umask(0o077)
@@ -319,8 +341,12 @@ def get_port(question,default=None):
 def listener(c):
     _,_,unit=names(c['number'],'entry')
     pid=sp.check_output(['systemctl','show',unit,'-p','MainPID','--value'],text=True).strip()
-    out=sp.check_output(['ss','-Hlnpt','sport = :'+str(c['port'])],text=True)
-    return pid!='0' and 'pid='+pid+',' in out
+    if not pid or pid=='0':
+        return False
+    out=sp.check_output(['ss','-Hlnpt'],text=True)
+    owned={line.split()[3].rsplit(':',1)[-1] for line in out.splitlines()
+           if 'pid='+pid+',' in line and len(line.split())>=5}
+    return all(str(port) in owned for port in user_ports(c))
 
 def gost_ready(c,pid=None):
     unit=names(7,'entry')[2]
@@ -334,13 +360,13 @@ def gost_ready(c,pid=None):
            if 'pid='+pid+',' in line and len(line.split())>=5}
     return len(expected & owned)
 
-def check_entry(ir,p,link):
+def check_entry(ir,ports,link):
     try:
         with socket.socket() as sock:
             sock.bind((ir,0))
     except OSError as exc:
         print(f'WARNING: {ir} is not locally bindable ({exc}). Check entry IP or NAT before confirming.')
-    for role,port in [('user',p),('link',link)]:
+    for role,port in [('user',p) for p in ports]+[('link',link)]:
         try:
             with socket.socket() as sock:
                 sock.bind(('0.0.0.0',port))
@@ -356,13 +382,15 @@ def install(n,entry_prompt=None):
     de=str(ipaddress.IPv4Address(input('Exit IPv4 > ').strip()))
     if ir==de:
         raise ValueError('Hosts must differ')
-    p=get_port('User TCP port')
+    ports=(parse_gost_ports(input('User TCP port(s) [e.g. 41680,42760] > '))
+           if n==7 else [get_port('User TCP port')])
+    p=ports[0]
     link=get_port(f'Link TCP port [{45171 if n==4 else 7001 if n==7 else 7000}]',
                   45171 if n==4 else 7001 if n==7 else 7000)
-    if p==link:
-        raise ValueError(f'User and link ports are both {p}. Choose another link port.')
+    if link in ports:
+        raise ValueError(f'User and link ports are both {link}. Choose another link port.')
     print('[1/6] Checking Iran IPv4 and local ports...',flush=True)
-    check_entry(ir,p,link)
+    check_entry(ir,ports,link)
     raw=input('Exit SSH port [22] > ').strip() or '22'
     if not raw.isdecimal() or not 1<=int(raw)<=65535:
         raise ValueError('Exit SSH port must be 1-65535.')
@@ -370,10 +398,13 @@ def install(n,entry_prompt=None):
     c=dict(number=n,port=p,link=link,ir=ir,de=de,ssh=ssh,pair=secrets.token_hex(16))
     name=RELEASES[n][2]
     if n==7:
-        c['gost_ports']=gost_ports(p,link)
+        c['ports']=ports
+        c['gost_ports']=gost_ports(ports,link)
         print('GOST: 64 reverse TLS links, round robin. Keep loopback ports private.')
     cache=ARCHIVES/name
-    print(f'{LABELS[n]}: public {ir}:{p} -> exit {de} loopback:{p}. Link TCP {link}.')
+    for i,port in enumerate(ports):
+        info=f" ({len(c['gost_ports'][i::len(ports)])} links)" if n==7 else ''
+        print(f'{LABELS[n]}: public {ir}:{port} -> exit {de} loopback:{port}. Link TCP {link}.'+info)
     print('Restrict the link port to the exit IP at the firewall. Verify SSH host keys.')
     print('Using local offline archive.' if cache.exists() else 'Trusted exit will download and verify '+name+' from GitHub.')
     if input('Type INSTALL to proceed > ').strip()!='INSTALL':
@@ -402,7 +433,7 @@ def install(n,entry_prompt=None):
         for _ in range(60):
             ready=gost_ready(c)
             if ready==GOST_LINKS and listener(c):
-                print('SUCCESS: User port and 64/64 GOST reverse binds ready. Test Xray now.')
+                print('SUCCESS: All user ports and 64/64 GOST reverse binds ready. Test Xray now.')
                 return
             time.sleep(1)
         raise RuntimeError(f'GOST not ready ({ready}/64 binds). Check Status and Logs on both hosts.')
@@ -445,7 +476,7 @@ def menu(n,entry_prompt=None):
         c=json.loads((d/'pair.json').read_text())
         if c['number']!=n:
             raise ValueError('Inconsistent local pair')
-        print(c['ir'],'->',c['de'],'user',c['port'],'link',c['link'])
+        print(c['ir'],'->',c['de'],'user',','.join(map(str,user_ports(c))),'link',c['link'])
         if op=='remove' and input('Type REMOVE to delete both services and configs > ')!='REMOVE':
             continue
         if op in ('stop','remove'):
@@ -457,7 +488,7 @@ def menu(n,entry_prompt=None):
             print('Entry:',flush=True)
             service(n,'entry',c,op)
             if op=='status':
-                print('User port owned by entry:',listener(c))
+                print('All user ports owned by entry:',listener(c))
                 if n==7:
                     if 'gost_ports' in c:
                         print(f"GOST loopback binds ready: {gost_ready(c)}/{len(c['gost_ports'])}")

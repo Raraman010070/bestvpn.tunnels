@@ -1,4 +1,4 @@
-# bestvpn.tunnels · v4.0.7 beta
+# bestvpn.tunnels · v4.0.8 beta
 
 Telegram ID : [https://t.me/raman_cv](https://t.me/raman_cv)
 
@@ -49,7 +49,7 @@ systemd, useradd, OpenSSL, Python 3.10+ and ssh on the entry, SSH root access
 to a trusted exit with Python 3.10+ and systemd. The manager uses the exit as
 a trusted software source when local archives are absent. Verify its SSH host
 key before entering credentials. SSH may prompt more than once.
-One pair and one public TCP port (1024–65535) per new engine. Select a free
+Each engine manages one pair. Options 4–6 take one public TCP port (1024–65535). Select a free
 link port for each pair. Restrict link ingress to the exit IP, especially for
 GOST whose authenticated relay allows binding. Open the public TCP port for
 users and limit public access to the exit inbound separately.
@@ -68,15 +68,19 @@ TLS certificates for FRP and GOST last 825 days. Reinstall before expiry.
 
 ### GOST 64-link mode
 
-New option 7 pairs distribute incoming TCP connections round robin over 64
-reverse TLS links. Each connection stays on one link. The exit connects to the
+Option 7 accepts one port or up to 64 distinct comma-separated TCP ports
+(1024–65535), e.g. `41680,42760`. Ranges are unsupported. Each entry port
+maps to the same port on exit loopback. Start every matching inbound first.
+The installer divides 64 reverse TLS links evenly among ports, with any
+remainder assigned in input order. Two ports get 32 links each. Each port
+uses round robin within its own group. Each connection stays on one link. The exit connects to the
 same entry link port for all 64 links. The entry selects 64 unused loopback
 ports from 31001–32000, skipping the user and link ports. Keep these private.
 No extra firewall openings or separate load balancer are required.
 
 Status shows how many loopback listeners the entry engine owns. Installation
-waits for all 64 and the public listener. Test with your Xray profile as well.
-Updating the menu preserves existing single-link pairs. To migrate, record
+waits for all 64 and all public listeners. Test with your Xray profile as well.
+Updating the menu preserves existing pairs. To migrate, record
 the addresses and ports, schedule downtime, remove the old pair with option
 7 → 7 and install with 7 → 1. This regenerates credentials and certificates.
 
@@ -86,7 +90,7 @@ the addresses and ports, schedule downtime, remove the old pair with option
   selected release once per install on the exit using official release digests.
   No GitHub access is needed from Iran. Launch with the actual manager ZIP name.
 * For zero downloads on both servers, run
-  `python3 -I bestvpn.tunnels-v4.0.7-manager.zip build` on a connected Linux host
+  `python3 -I bestvpn.tunnels-v4.0.8-manager.zip build` on a connected Linux host
   or run `python3 -I build-offline.py` from this checkout. Transfer the resulting
   `bestvpn.tunnels-v4.0-beta.zip` to Iran. Check its SHA256 over a trusted channel.
   The Offline package workflow also builds this ZIP and runs loopback tests.

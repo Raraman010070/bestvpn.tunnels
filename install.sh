@@ -8,8 +8,8 @@ main() {
         return 1
     fi
     local name=bestvpn.tunnels
-    local reverse_hash=94216958f3052141f3f145df8bdc3226353125f44d0394d5850f77456d046b8d
-    local script_hash=4f21103b4f980d4234582c5f7288fce54ac97edb6908fa1bc2e9a9345244b8ef
+    local reverse_hash=20bda99e0751d4c7e4f52c8f4b64e87a60d28bce84a3206a1c217800bee6ac98
+    local script_hash=2be7d71c21e9e0b7068380d6d6c1d72d5ed9863920ea928a66f55c894d40d360
     local pilot_hash=90084870fdb80716815b94e97a8d28db533c61a159e534507d8f1f9464f9e7d4
     local tw_hash=43a760564bef136376a726b4cc9cc79938b129cee1f3c08ced459784979ed48c
     local package_hash=4e2886c6a30530a958290d00b13f18abf8fc8af977a65d3a341bae79a56ae7fc
@@ -75,7 +75,7 @@ main() {
     install -m 755 "$tmp/$name" "$stage"
     mv -fT -- "$stage" "$bin"
     stage=''
-    echo "bestvpn.tunnels v4.0.7 beta installed. Open with: $name"
+    echo "bestvpn.tunnels v4.0.8 beta installed. Open with: $name"
     echo "Services only change after selecting an operation." 
     case "${1:-}" in
         --no-menu) return 0 ;;

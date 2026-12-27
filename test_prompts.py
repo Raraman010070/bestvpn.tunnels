@@ -15,6 +15,24 @@ class Prompts(unittest.TestCase):
         self.assertIn('Press Enter to return',out.getvalue())
         return out.getvalue()
 
+    def test_gost_ports(self):
+        self.assertEqual(r.parse_gost_ports('41680, 42760'),[41680,42760])
+        for raw in ('','41680,','41680-42760','41680,41680','1023','65536','-1',
+                    ','.join(map(str,range(2000,2065)))):
+            with self.assertRaises(ValueError):
+                r.parse_gost_ports(raw)
+        self.assertIn('both 7001',self.simulate(['41680,7001','7001']))
+
+    def test_second_listener(self):
+        c=dict(number=7,port=41680,ports=[41680,42760])
+        rows=['LISTEN 0 128 0.0.0.0:%s *:* users:((engine,pid=22,fd=4))' % p for p in c['ports']]
+        for count in (1,2):
+            with patch.object(r.sp,'check_output',side_effect=['22',chr(10).join(rows[:count])]):
+                self.assertEqual(r.listener(c),count==2)
+        with patch.object(r,'require_free'),patch.object(socket,'create_connection') as connect:
+            r.preflight(7,c)
+            self.assertEqual([x.args[0][1] for x in connect.call_args_list],c['ports'])
+
     def test_used_port(self):
         with socket.socket() as sock:
             sock.bind(('0.0.0.0',0))

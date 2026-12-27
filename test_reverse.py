@@ -14,21 +14,23 @@ def cleanup(proc):
         proc.kill()
         proc.wait()
 
-def echo(sock):
+def echo(sock,tag=b""):
     conn,_=sock.accept()
     with conn:
-        conn.sendall(conn.recv(1024))
+        conn.sendall(tag+conn.recv(1024))
 
-def test(n,live,root):
+def test(n,live,root,multi=False):
     entry=root/'entry'
     exitdir=root/'exit'
     entry.mkdir()
     exitdir.mkdir()
     c=dict(ir='127.0.0.1',port=32871,link=32701)
+    if multi:
+        c['ports']=[32871,32873]
     if n==7:
         with socket.socket() as busy:
             busy.bind(('127.0.0.1',0))
-            c['gost_ports']=r.gost_ports(c['port'],c['link'])
+            c['gost_ports']=r.gost_ports(r.user_ports(c),c['link'])
             assert not {c['port'],c['link'],busy.getsockname()[1]} & set(c['gost_ports'])
             assert not {31001,31002} & set(r.gost_ports(31001,31002))
     with ExitStack() as stack:
@@ -57,16 +59,22 @@ def test(n,live,root):
         if n in (5,7):
             sp.run(['openssl','verify','-verify_ip',c['ir'],'-CAfile',entry/'server.crt',exitdir/'server.crt'],check=True)
         if n==7:
-            relay,front=json.loads(s['server.json'])['services']
+            relay,*fronts=json.loads(s['server.json'])['services']
             cfg=json.loads(k['client.json'])
             assert relay['listener']['type']=='tls' and relay['handler']['metadata']['bind']
-            assert front['addr']=='0.0.0.0:32871'
-            assert front['forwarder']['selector']['strategy']=='round'
-            addresses=[x['addr'] for x in front['forwarder']['nodes']]
-            assert len(set(addresses))==len(cfg['services'])==64
-            assert addresses==[x['addr'] for x in cfg['services']]
-            assert all(x['listener']=={'type':'rtcp','chain':'link'} and
-                       x['forwarder']['nodes'][0]['addr']=='127.0.0.1:32871' for x in cfg['services'])
+            assert len(fronts)==len(r.user_ports(c))
+            routes={x['addr']:x['forwarder']['nodes'][0]['addr'] for x in cfg['services']}
+            assert len(routes)==len(cfg['services'])==64
+            assert all(x['listener']=={'type':'rtcp','chain':'link'} for x in cfg['services'])
+            addresses=[]
+            for port,front in zip(r.user_ports(c),fronts):
+                assert front['addr']==f'0.0.0.0:{port}'
+                assert front['forwarder']['selector']['strategy']=='round'
+                group=[x['addr'] for x in front['forwarder']['nodes']]
+                assert len(group)==64//len(fronts)
+                assert all(routes[x]==f'127.0.0.1:{port}' for x in group)
+                addresses.extend(group)
+            assert len(set(addresses))==64
             assert cfg['chains'][0]['hops'][0]['nodes'][0]['dialer']['tls']['secure']
             sockets=''.join(f'LISTEN 0 128 {x} *:* users:((engine,pid=22,fd=4))\n' for x in addresses)
             for count,output in [(64,sockets),(63,sockets.replace('pid=22,','pid=222,',1)),(0,'')]:
@@ -79,9 +87,15 @@ def test(n,live,root):
         backend.bind(('127.0.0.1',32872))
         backend.listen()
         threading.Thread(target=echo,args=(backend,),daemon=True).start()
+        if multi:
+            other=stack.enter_context(socket.socket())
+            other.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+            other.bind(('127.0.0.1',32874))
+            other.listen()
+            threading.Thread(target=echo,args=(other,b'B'),daemon=True).start()
         for filename in k:
             p=exitdir/filename
-            p.write_text(p.read_text().replace('127.0.0.1:32871','127.0.0.1:32872').replace('localPort = 32871','localPort = 32872'))
+            p.write_text(p.read_text().replace('127.0.0.1:32871','127.0.0.1:32872').replace('127.0.0.1:32873','127.0.0.1:32874').replace('localPort = 32871','localPort = 32872'))
         b=b.replace('127.0.0.1:32871','127.0.0.1:32872')
         log=stack.enter_context((entry/'log').open('w'))
         server=sp.Popen(['./engine',*a.split()],cwd=entry,stdout=log,stderr=log)
@@ -102,6 +116,10 @@ def test(n,live,root):
                 time.sleep(.25)
             else:
                 raise RuntimeError('Incomplete GOST pool')
+        if multi:
+            with socket.create_connection(('127.0.0.1',32873),timeout=5) as conn:
+                conn.sendall(b'check')
+                assert conn.recv(6,socket.MSG_WAITALL)==b'Bcheck'
         for i in range(25):
             try:
                 conn=socket.create_connection(('127.0.0.1',32871),timeout=5)
@@ -119,6 +137,9 @@ if __name__=='__main__':
         with tempfile.TemporaryDirectory() as d:
             test(number,'--live' in sys.argv,Path(d))
             print(r.LABELS[number],'OK')
+    with tempfile.TemporaryDirectory() as d:
+        test(7,'--live' in sys.argv,Path(d),multi=True)
+        print('GOST multi-port OK')
     menu=runpy.run_path('bestvpn.tunnels')
     with patch('os.geteuid',return_value=0),patch('builtins.input',return_value='0'):
         menu['main']()
