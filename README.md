@@ -1,6 +1,9 @@
-# bestvpn.tunnels · v4.0.9 beta
+# bestvpn.tunnels · v4.0.10 beta
 
 Telegram ID : [https://t.me/raman_cv](https://t.me/raman_cv)
+
+After a successful installation, all seven options return directly to the main
+menu with a confirmation message. No extra Enter or Back is required.
 
 The main menu refreshes the active tunnel and exit IPv4 on each redraw.
 It checks locally managed systemd services and their established TCP links.
@@ -94,7 +97,7 @@ the addresses and ports, schedule downtime, remove the old pair with option
   selected release once per install on the exit using official release digests.
   No GitHub access is needed from Iran. Launch with the actual manager ZIP name.
 * For zero downloads on both servers, run
-  `python3 -I bestvpn.tunnels-v4.0.9-manager.zip build` on a connected Linux host
+  `python3 -I bestvpn.tunnels-v4.0.10-manager.zip build` on a connected Linux host
   or run `python3 -I build-offline.py` from this checkout. Transfer the resulting
   `bestvpn.tunnels-v4.0-beta.zip` to Iran. Check its SHA256 over a trusted channel.
   The Offline package workflow also builds this ZIP and runs loopback tests.

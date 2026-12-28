@@ -186,7 +186,7 @@ def setup(p, bundle):
                 args += [flag, str(convert(value))]
     print('TCP Pilot 2.3-beta', ' '.join(args))
     if yes('Install on both hosts?'):
-        run_cli(bundle, *args)
+        return run_cli(bundle, *args)
 
 
 def edit(p, cfg, add):
@@ -321,7 +321,8 @@ def pilot_menu():
                 option(0, 'Back', '')
                 if ask('Choice') != '1':
                     return
-                setup(p, bundle)
+                if setup(p, bundle):
+                    return True
             elif digest(PILOT) in (p['ORIGINAL_V2'],p['ORIGINAL_21'],p['ORIGINAL_22']):
                 summary(p, cfg)
                 option(1, 'Upgrade to 2.3-beta', '')
@@ -370,6 +371,7 @@ def tw_setup(t,existing):
     print('Startup at boot is enabled. Memory pressure may lower the admission ceiling.')
     if yes('Install on both hosts?'):
         t['execute']('install',records)
+        return True
 
 
 def tw_menu():
@@ -417,7 +419,8 @@ def tw_menu():
             return
         try:
             if key==('2' if records else '1'):
-                tw_setup(t,records)
+                if tw_setup(t,records) and not records:
+                    return True
             elif records and key in ('1','3','4','5','6','7','8','9','10'):
                 act={'1':'status','3':'remove','4':'restart','5':'start','6':'stop',
                      '7':'enable','8':'remove','9':'multi','10':'single'}[key]
@@ -481,7 +484,8 @@ def atlax_menu():
             print(f'User ports: {ports} | reverse link: {de} -> {ir}:{link}')
             print('Enable matching Xray TCP ports on exit. Allow the reverse link on Iran from the exit IP.')
             if yes('Install on both hosts?'):
-                atlax_cli('install','--ir',ir,'--de',de,'--ports',ports,'--ssh-port',ssh,'--link',link)
+                if atlax_cli('install','--ir',ir,'--de',de,'--ports',ports,'--ssh-port',ssh,'--link',link):
+                    return True
             continue
         st=Path('/run/atlax-multi/stats.json')
         print(f"  IRAN {cfg['iran']} | EXIT {cfg['germany']} | user ports: {pretty(cfg['ports'])}")
@@ -523,12 +527,12 @@ def atlax_menu():
         ask('Press Enter to continue')
 
 
-REVERSE_HASH='9680be240d96546f63f3babc0c6793d601f71a4bcf8b019a0bcc4b7e97431831'
+REVERSE_HASH='7f1fb86654167ee2c49f0a8a784e1b892cebe87e01f476fca437a1e9b7ae730d'
 def reverse_menu(n):
     path=Path('/usr/local/lib/bestvpn.tunnels')/(REVERSE_HASH+'.py')
     if digest(path)!=REVERSE_HASH:
         raise RuntimeError('Unexpected reverse manager revision')
-    runpy.run_path(str(path))['menu'](n,ask_entry)
+    return runpy.run_path(str(path))['menu'](n,ask_entry)
 
 TUNNELS = {
     4: ('Molehill Reverse TCP', '[RUN ON IRAN]', lambda: reverse_menu(4)),
@@ -695,7 +699,7 @@ def main():
         raise RuntimeError('Run as root on the entry host.')
     while True:
         ENTRY_IP=detect_entry()
-        heading('v4.0.9 beta   /   TCP tunnels')
+        heading('v4.0.10 beta   /   TCP tunnels')
         print('  Iran IPv4:',ENTRY_IP or 'enter manually (no unique public address detected)')
         show_links()
         print('  Install the offline package on the IRAN host for all options.')
@@ -718,7 +722,9 @@ def main():
             print('Unknown choice.')
             continue
         try:
-            TUNNELS[int(selected)][2]()
+            name,_,open_menu = TUNNELS[int(selected)]
+            if open_menu():
+                notice = f'SUCCESS: {name} installed. Test your Xray profile.'
         except (ValueError, RuntimeError, OSError, sp.SubprocessError) as exc:
             print('Error:', exc)
 

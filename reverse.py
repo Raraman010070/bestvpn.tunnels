@@ -443,14 +443,14 @@ def install(n,entry_prompt=None):
             ready=gost_ready(c)
             if ready==GOST_LINKS and listener(c):
                 print('SUCCESS: All user ports and 64/64 GOST reverse binds ready. Test Xray now.')
-                return
+                return True
             time.sleep(1)
         raise RuntimeError(f'GOST not ready ({ready}/64 binds). Check Status and Logs on both hosts.')
     print('[6/6] Waiting for entry listener...',flush=True)
     for _ in range(25):
         if listener(c):
             print('SUCCESS: Entry engine owns the user port. Test the actual Xray profile now.')
-            return
+            return True
         time.sleep(1)
     raise RuntimeError('User listener not confirmed. Inspect logs on both hosts and link firewall.')
 
@@ -465,7 +465,8 @@ def menu(n,entry_prompt=None):
             return
         if choice=='1':
             try:
-                install(n,entry_prompt)
+                if install(n,entry_prompt):
+                    return True
             except (EOFError,KeyboardInterrupt):
                 raise
             except (sp.CalledProcessError,sp.TimeoutExpired) as exc:
