@@ -7,7 +7,7 @@ os.umask(0o077)
 with tempfile.TemporaryDirectory() as root, zipfile.ZipFile(sys.argv[0]) as z:
     d=Path(root)
     for name in ('install.sh','bestvpn.tunnels','tcp-pilot.py','tlswrapper.py','tlswrapper-v4.1.1.bundle',
-                 'atlax-multi.bundle','reverse.py','build-offline.py','README.md','README-v3.2.md',
+                 'atlax-multi.bundle','reverse.py','tap.py','build-offline.py','README.md','README-v3.2.md',
                  'ATLAX-TESTS.txt','atlax-multi-source.tar.gz','__main__.py'):
         (d/name).write_bytes(z.read(name))
     if sys.argv[1:]==['build']:
@@ -18,11 +18,14 @@ with tempfile.TemporaryDirectory() as root, zipfile.ZipFile(sys.argv[0]) as z:
     mod=runpy.run_path(str(d/'reverse.py'))
     files=[f'archives/{v[2]}' for v in mod['RELEASES'].values()]
     if 'archives/SHA256SUMS' in z.namelist():
+        tap=runpy.run_path(str(d/'tap.py'))
         (d/'archives').mkdir()
+        files.extend('archives/'+Path(path).name for path in tap['PACKAGES'])
         for name in files+['archives/SHA256SUMS']:
             (d/name).write_bytes(z.read(name))
         sums=(d/'archives/SHA256SUMS').read_text()
-        for n,name in enumerate(files,4):
+        list(tap['packages'](d/'archives'))
+        for n,name in enumerate(files[:4],4):
             data=(d/name).read_bytes()
             if hashlib.sha256(data).hexdigest()+'  '+Path(name).name not in sums.splitlines():
                 sys.exit('Bad archive: '+name)

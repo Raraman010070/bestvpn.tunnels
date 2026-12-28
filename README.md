@@ -1,8 +1,8 @@
-# bestvpn.tunnels · v4.0.10 beta
+# bestvpn.tunnels · v4.1.0 beta
 
 Telegram ID : [https://t.me/raman_cv](https://t.me/raman_cv)
 
-After a successful installation, all seven options return directly to the main
+After a successful installation, all eight options return directly to the main
 menu with a confirmation message. No extra Enter or Back is required.
 
 The main menu refreshes the active tunnel and exit IPv4 on each redraw.
@@ -10,7 +10,7 @@ It checks locally managed systemd services and their established TCP links.
 No SSH login is required for this view. This is a socket snapshot, not an
 end-to-end application test. Removing the last pair clears the displayed peer.
 
-Seven TCP tunnel managers in one English menu. Run all seven installers on the
+Eight TCP tunnel managers in one English menu. Run all eight installers on the
 **Iran entry server**, not the exit server. The exit needs SSH access from Iran
 during installation and paired management, with a verified host key.
 
@@ -91,13 +91,35 @@ Updating the menu preserves existing pairs. To migrate, record
 the addresses and ports, schedule downtime, remove the old pair with option
 7 → 7 and install with 7 → 1. This regenerates credentials and certificates.
 
+### 9 · OpenVPN TAP multi-port (Ubuntu 24.04 amd64)
+
+Option 8 remains the local ping toggle. For 9, run 1 on Iran and enter a
+comma-separated list such as `41680,42760,59893`. Each port uses the same eight
+TCP links and forwards to the identical exit port. More than eight ports work.
+HAProxy runs independent round-robin health checks per port and link.
+Use Xray listeners reachable on the exit IPv4 and TAP addresses, not loopback
+alone. Protect the public exit inbounds with your provider firewall.
+Allow TCP 27001–27008 (or eight consecutive selected ports) from Iran at the
+exit. Reserve 10.96.51.0/30 through 10.96.58.0/30. Both hosts need TUN/TAP,
+systemd, iproute2, dpkg-deb, OpenSSL and BBR support. Exit needs iptables.
+Verify SSH host keys at installation. Each endpoint generates its own key.
+Peer certificates are pinned for 825 days. Reinstall before expiry.
+AES-256-GCM only. No private keys are packaged.
+
+The full ZIP includes SHA256-pinned Ubuntu Noble OpenVPN and HAProxy packages
+and supporting libraries, extracted privately without system package changes.
+For an online install the entry downloads missing packages from Ubuntu.
+Option 2 checks every port. Use 7 to remove a managed pair before changing
+ports. Removing the pair leaves the current kernel BBR setting in place.
+Standalone trial units are not overwritten. Check system logs with 6.
+
 ### ZIP variants
 
 * The manager ZIP includes the original three bundles. Options 4–7 fetch their
   selected release once per install on the exit using official release digests.
   No GitHub access is needed from Iran. Launch with the actual manager ZIP name.
 * For zero downloads on both servers, run
-  `python3 -I bestvpn.tunnels-v4.0.10-manager.zip build` on a connected Linux host
+  `python3 -I bestvpn.tunnels-v4.1.0-manager.zip build` on a connected Linux host
   or run `python3 -I build-offline.py` from this checkout. Transfer the resulting
   `bestvpn.tunnels-v4.0-beta.zip` to Iran. Check its SHA256 over a trusted channel.
   The Offline package workflow also builds this ZIP and runs loopback tests.

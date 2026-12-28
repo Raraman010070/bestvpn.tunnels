@@ -1,0 +1,354 @@
+"""Eight independent point-to-point TAP links with per-port health checks."""
+import base64, concurrent.futures, hashlib, ipaddress, json, os, platform, secrets
+import shlex, shutil, socket, subprocess as sp, sys, tempfile, time, urllib.request
+from pathlib import Path
+
+PACKAGES = {
+    "pool/main/h/haproxy/haproxy_2.8.30-0ubuntu0.24.04.2_amd64.deb": "d433060cb3aa92cb719c93e6aba0f83185403f67923e61a583c0b2f642f1600b",
+    "pool/main/o/openvpn/openvpn_2.6.19-0ubuntu0.24.04.5_amd64.deb": "c8b4ef6ea618971ee679b360cccae1109487ca98d6d6b8032030480fb564e290",
+    "pool/main/p/pkcs11-helper/libpkcs11-helper1t64_1.29.0-2.1build2_amd64.deb": "c487f784e2e013a15fa39d689c9db3d9d26debf14b62761842abaf277d080519",
+    "pool/main/l/lua5.4/liblua5.4-0_5.4.6-3build2_amd64.deb": "6a520259e5b06e86191a25af6d448387cdd2b3d291a0aa956ce272e84d071260",
+    "pool/main/libc/libcap-ng/libcap-ng0_0.8.4-2build2_amd64.deb": "cf1e9437ac7ddf6539dbe87b68858cbdef84d78c6aac243ab3b6e564a52ed930",
+    "pool/main/l/lzo2/liblzo2-2_2.10-2build4_amd64.deb": "e0d13be155013138b8db4cfe68212b866080af661c78302c2eab0d2f9d0d454e",
+    "pool/main/libn/libnl3/libnl-3-200_3.7.0-0.3build1.1_amd64.deb": "15b3f61db753dc3db6f62f4259f8b822299343e500886776486612a13a2ed247",
+    "pool/main/libn/libnl3/libnl-genl-3-200_3.7.0-0.3build1.1_amd64.deb": "9ca0cb63f295d00e6346b9924278c07cfc61311cbd288b805b06e25aa08c9fd8"
+}
+ROOT = Path('/etc/bvpn-tap')
+SYSTEM = Path('/etc/systemd/system')
+LINKS = range(1,9)
+UNITS = [f'bvpn-tap@{i}.service' for i in LINKS]
+FILTER = 'bvpn-link-filter.service'
+ROUTER = 'bvpn-router.service'
+TEMPLATE = 'bvpn-tap@.service'
+ARCHIVES = Path('/usr/local/lib/bestvpn.tunnels/archives')
+
+def packages(folder, online=False):
+    for path, digest in PACKAGES.items():
+        name = Path(path).name
+        if (folder/name).is_file():
+            data = (folder/name).read_bytes()
+        elif online:
+            with urllib.request.urlopen('https://archive.ubuntu.com/ubuntu/'+path, timeout=60) as f:
+                data = f.read()
+        else:
+            raise RuntimeError('Missing offline package '+name)
+        if hashlib.sha256(data).hexdigest()!=digest:
+            raise ValueError('Bad SHA256 for '+name)
+        yield name,data
+
+def ports(raw):
+    values = [int(x.strip()) for x in raw.replace('،',',').split(',')]
+    if len(set(values))!=len(values) or not all(1<=n<=65535 for n in values):
+        raise ValueError('Enter distinct TCP ports from 1 to 65535')
+    return values
+
+def address(i,side):
+    return f'10.96.{50+i}.{side}'
+
+def config(c,i,server,fp):
+    p = c['link']+i-1
+    target = c['de']
+    mode = (f'proto tcp4-server\nlocal {target}\nport {p}\ntls-server\ndh none'
+            if server else f'proto tcp4-client\nremote {target} {p}\nnobind\ntls-client\nconnect-retry 2 10\nconnect-timeout 8')
+    return f"""dev tapbv{i}
+dev-type tap
+{mode}
+cert host.crt
+key host.key
+peer-fingerprint {fp}
+tls-version-min 1.2
+data-ciphers AES-256-GCM
+ifconfig {address(i,2 if server else 1)} 255.255.255.252
+tun-mtu 1400
+socket-flags TCP_NODELAY
+ping 5
+ping-restart 25
+persist-key
+persist-tun
+verb 3
+"""
+
+def router(c):
+    result = """global
+    maxconn 12000
+    user nobody
+    group nogroup
+    stats socket /run/bvpn-router/stats mode 600 level user
+defaults
+    mode tcp
+    timeout connect 4s
+    timeout client 30m
+    timeout server 30m
+    timeout check 3s
+    retries 2
+    option redispatch
+"""
+    for p in c['ports']:
+        result += f"""listen users_{p}
+    bind {c['ir']}:{p}
+    balance roundrobin
+    default-server check inter 10s fastinter 2s downinter 3s rise 2 fall 2
+"""
+        for i in LINKS:
+            result += f'    server link{i} {address(i,2)}:{p} source {address(i,1)}\n'
+    return result
+
+def run(*args,**kw):
+    return sp.run(args,check=True,**kw)
+
+def ctl(*args):
+    run('systemctl',*args,stdout=sys.stderr)
+
+def checks(c,server):
+    if Path("/etc/sysctl.d/99-bvpn-tap.conf").is_symlink() or Path("/etc/sysctl.d/99-bvpn-tap.conf").exists() or ROOT.exists() or any((SYSTEM/u).exists() for u in (ROUTER,FILTER,TEMPLATE)):
+        raise RuntimeError('Existing TAP installation. No overwrite.')
+    if platform.machine()!='x86_64' or platform.freedesktop_os_release().get('VERSION_ID')!='24.04':
+        raise RuntimeError('TAP bundle requires Ubuntu 24.04 amd64')
+    for exe in ['ip','dpkg-deb','openssl','systemctl','sysctl']+(['iptables'] if server else []):
+        if not shutil.which(exe):
+            raise RuntimeError('Missing '+exe)
+    if not Path('/dev/net/tun').exists():
+        raise RuntimeError('TUN/TAP unavailable')
+    routes = json.loads(sp.check_output(['ip','-j','-4','route']))
+    for i in LINKS:
+        block = ipaddress.ip_network(address(i,0)+'/30')
+        if Path(f'/sys/class/net/tapbv{i}').exists() or any(
+            block.overlaps(ipaddress.ip_network(r['dst'],strict=False))
+            for r in routes if r.get('dst','default')!='default'):
+            raise RuntimeError(f'TAP interface or route in use for {block}')
+    for p in (range(c['link'],c['link']+8) if server else c['ports']):
+        with socket.socket() as s:
+            s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+            try:
+                s.bind((c['de' if server else 'ir'],p))
+                s.listen()
+            except OSError as e:
+                raise RuntimeError(f'TCP port {p}: {e}') from e
+    if server:
+        for p in c['ports']:
+            with socket.create_connection((c['de'],p),3):
+                pass
+
+def identity(d):
+    run('openssl','req','-new','-newkey','ec','-pkeyopt','ec_paramgen_curve:prime256v1',
+        '-nodes','-x509','-days','825','-subj','/CN=bvpn-'+secrets.token_hex(8),
+        '-keyout',d/'host.key','-out',d/'host.crt',stderr=sp.DEVNULL)
+    return sp.check_output(['openssl','x509','-in',d/'host.crt','-noout','-fingerprint','-sha256'],text=True).strip().split('=')[1]
+
+def unpack(d,files):
+    with tempfile.TemporaryDirectory() as tmp:
+        for path,h in PACKAGES.items():
+            f=Path(tmp)/Path(path).name
+            data=base64.b64decode(files[f.name],validate=True)
+            if hashlib.sha256(data).hexdigest()!=h:
+                raise ValueError(f.name)
+            f.write_bytes(data)
+            run('dpkg-deb','-x',f,d/'runtime')
+
+def libs(d):
+    return ':'.join(str(d/'runtime'/p/'x86_64-linux-gnu') for p in ['usr/lib','lib'])
+
+def service(exe,extra='',options=''):
+    return f"""[Unit]
+After=network-online.target
+Wants=network-online.target
+{extra}
+[Service]
+WorkingDirectory={ROOT}
+Environment=LD_LIBRARY_PATH={libs(ROOT)}
+ExecStart={ROOT}/runtime/usr/sbin/{exe}
+Restart=always
+RestartSec=3
+ProtectHome=yes
+ProtectSystem=full
+NoNewPrivileges=yes
+PrivateTmp=yes
+{options}
+[Install]
+WantedBy=multi-user.target
+"""
+
+def deploy(c,server,fp,files):
+    checks(c,server)
+    ROOT.mkdir(mode=0o700)
+    (ROOT/'pair.json').write_text(json.dumps(c))
+    unpack(ROOT,files)
+    mine=identity(ROOT)
+    if not server:
+        return mine
+    configure(c,server,fp)
+    return mine
+
+def configure(c,server,fp):
+    import re
+    if not re.fullmatch(r'(?:[A-F0-9]{2}:){31}[A-F0-9]{2}',fp):
+        raise ValueError('Invalid peer fingerprint')
+    for i in LINKS:
+        (ROOT/f'{i}.conf').write_text(config(c,i,server,fp))
+    if server:
+        match=f"-d {c['de']} -p tcp --dport {c['link']}:{c['link']+7} ! -s {c['ir']} -m comment --comment bvpn-tap -j DROP"
+        (SYSTEM/FILTER).write_text(f"""[Unit]
+After=network.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/iptables -w -I INPUT 1 {match}
+ExecStop=/usr/sbin/iptables -w -D INPUT {match}
+[Install]
+WantedBy=multi-user.target
+""")
+    else:
+        (ROOT/'haproxy.cfg').write_text(router(c))
+        run(ROOT/'runtime/usr/sbin/haproxy','-c','-f',ROOT/'haproxy.cfg',
+            env=dict(os.environ,LD_LIBRARY_PATH=libs(ROOT)),stdout=sys.stderr)
+        (SYSTEM/ROUTER).write_text(service('haproxy -db -f haproxy.cfg','Wants='+' '.join(UNITS),
+                                           'RuntimeDirectory=bvpn-router\nLimitNOFILE=65536'))
+    extra=f'Requires={FILTER}\nAfter={FILTER}' if server else ''
+    (SYSTEM/TEMPLATE).write_text(service('openvpn --config %i.conf',extra))
+    ctl('daemon-reload')
+    if sp.check_output(['sysctl','-n','net.ipv4.tcp_congestion_control'],text=True).strip()!='bbr':
+        run('modprobe','tcp_bbr')
+        run('sysctl','-w','net.ipv4.tcp_congestion_control=bbr',stdout=sys.stderr)
+    (ROOT/'bbr.conf').write_text('net.ipv4.tcp_congestion_control = bbr\n')
+    Path('/etc/sysctl.d/99-bvpn-tap.conf').symlink_to(ROOT/'bbr.conf')
+    ctl('enable','--now',*UNITS)
+
+def owned(c):
+    f=ROOT/'pair.json'
+    return f.is_file() and json.loads(f.read_text())==c
+
+def manage(c,server,op):
+    if op=='remove' and not ROOT.exists():
+        return
+    if not owned(c):
+        raise RuntimeError('Pair record missing or mismatched')
+    if op=='remove':
+        for group in ([UNITS,[FILTER]] if server else [[ROUTER],UNITS]):
+            if (SYSTEM/(TEMPLATE if group==UNITS else group[0])).exists():
+                ctl('disable','--now',*group)
+        for unit in (TEMPLATE,FILTER if server else ROUTER):
+            (SYSTEM/unit).unlink(missing_ok=True)
+        f=Path('/etc/sysctl.d/99-bvpn-tap.conf')
+        if f.is_symlink() and f.readlink()==ROOT/'bbr.conf':
+            f.unlink()
+        ctl('daemon-reload')
+        shutil.rmtree(ROOT)
+    elif op in ('start','stop','restart'):
+        if not server and op!='start':
+            ctl('stop',ROUTER)
+        ctl(op,*UNITS)
+        if not server and op!='stop':
+            ready(c)
+            ctl('enable','--now',ROUTER)
+    else:
+        raise ValueError(op)
+
+def peer():
+    os.umask(0o077)
+    req=json.load(sys.stdin)
+    c,op=req['pair'],req['op']
+    if op=='install':
+        print(deploy(c,True,req['fp'],req['files']))
+    elif op=='rollback':
+        if owned(c):
+            manage(c,True,'remove')
+    else:
+        manage(c,True,op)
+
+def remote(c,op,**kw):
+    code=Path(__file__).read_text()+'\npeer()\n'
+    return sp.check_output(['ssh','-4','-o','ConnectTimeout=12','-o','ClearAllForwardings=yes',
+        '-o','ForwardAgent=no','-o','StrictHostKeyChecking=ask','-p',str(c['ssh']),'root@'+c['de'],
+        'python3 -I -c '+shlex.quote(code)],input=json.dumps(dict(pair=c,op=op,**kw)).encode(),
+        timeout=360).decode().strip()
+
+def ready(c):
+    def probe(pair):
+        i,p=pair
+        try:
+            with socket.create_connection((address(i,2),p),2,source_address=(address(i,1),0)):
+                return None
+        except OSError:
+            return pair
+    pairs=[(i,p) for p in c['ports'] for i in LINKS]
+    until=time.monotonic()+60
+    with concurrent.futures.ThreadPoolExecutor(32) as pool:
+        while True:
+            failed=list(filter(None,pool.map(probe,pairs)))
+            if not failed:
+                print(f"8/8 links OK on all {len(c['ports'])} ports")
+                return
+            if time.monotonic()>=until:
+                raise RuntimeError(f'Unreachable (link,port): {failed[:12]}')
+            time.sleep(2)
+
+def verify(c):
+    ready(c)
+    for p in c['ports']:
+        with socket.create_connection((c['ir'],p),3):
+            print('Entry TCP OK',p)
+
+def install(entry):
+    ir=str(ipaddress.IPv4Address(entry()))
+    de=str(ipaddress.IPv4Address(input('Exit IPv4 > ').strip()))
+    public=ports(input('User TCP ports [41680,42760,...] > '))
+    start=int(input('First of eight link TCP ports [27001] > ').strip() or 27001)
+    ssh=int(input('Exit SSH port [22] > ').strip() or 22)
+    if ir==de or not 1<=start<=65528 or not 1<=ssh<=65535 or set(range(start,start+8)) & set(public+[ssh]):
+        raise ValueError('Check IP addresses and overlapping ports')
+    c=dict(number=9,ir=ir,de=de,ports=public,link=start,ssh=ssh,pair=secrets.token_hex(16))
+    checks(c,False)
+    print(f'{ir} -> {de} via TCP {start}-{start+7}, user ports {public}. Enable BBR on both.')
+    if input('Type INSTALL to proceed > ').strip()!='INSTALL':
+        return False
+    files={n:base64.b64encode(b).decode() for n,b in packages(ARCHIVES,True)}
+    attempted=False
+    try:
+        print('Preparing entry and generating certificate...')
+        fp=deploy(c,False,None,files)
+        print('Installing exit over SSH and checking exit listeners...')
+        attempted=True
+        other=remote(c,'install',files=files,fp=fp)
+        configure(c,False,other)
+        ready(c)
+        ctl('enable','--now',ROUTER)
+        verify(c)
+        return True
+    except BaseException:
+        if attempted:
+            try:
+                remote(c,'rollback')
+            except BaseException:
+                print('Remote rollback unconfirmed. Check exit or retry Remove.')
+                raise
+        if owned(c):
+            manage(c,False,'remove')
+        raise
+
+def menu(entry):
+    while True:
+        print('TAP 8-Link TCP | 1 Install pair  2 Status  3 Restart  4 Stop  5 Start  6 Logs  7 Remove pair  0 Back')
+        choice=input('Choice > ').strip()
+        if choice=='0':
+            return False
+        if choice=='1':
+            if install(entry):
+                return True
+            continue
+        if choice not in '234567' or len(choice)!=1:
+            continue
+        c=json.loads((ROOT/'pair.json').read_text())
+        if choice=='2':
+            print(c['de'],c['ports'])
+            verify(c)
+        elif choice=='6':
+            run('journalctl','-u','bvpn-tap@*','-u',ROUTER,'-n','30','--no-pager')
+        else:
+            op={'3':'restart','4':'stop','5':'start','7':'remove'}[choice]
+            if op=='remove' and input('Type REMOVE > ')!='REMOVE':
+                continue
+            remote(c,op)
+            manage(c,False,op)
+            print('Completed',op)
+            if op=='remove':
+                return False

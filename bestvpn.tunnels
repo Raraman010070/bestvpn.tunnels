@@ -534,7 +534,15 @@ def reverse_menu(n):
         raise RuntimeError('Unexpected reverse manager revision')
     return runpy.run_path(str(path))['menu'](n,ask_entry)
 
+TAP_HASH='7e285afe30e2851a209649e343945b55c36d82137c9c3bd73a9aba574aea6d8a'
+def tap_menu():
+    path=Path('/usr/local/lib/bestvpn.tunnels')/(TAP_HASH+'.py')
+    if digest(path)!=TAP_HASH:
+        raise RuntimeError('Unexpected TAP manager revision')
+    return runpy.run_path(str(path))['menu'](ask_entry)
+
 TUNNELS = {
+    9: ('OpenVPN TAP 8-Link Multi-Port','[RUN ON IRAN]',tap_menu),
     4: ('Molehill Reverse TCP', '[RUN ON IRAN]', lambda: reverse_menu(4)),
     5: ('FRP Reverse TCP', '[RUN ON IRAN]', lambda: reverse_menu(5)),
     6: ('Chisel Reverse TCP', '[RUN ON IRAN]', lambda: reverse_menu(6)),
@@ -581,6 +589,15 @@ def managed_links(root=Path('/')):
     for folder in (root/'opt').glob('tw-trial-*'):
         if re.fullmatch(r'tw-trial-[0-9]+',folder.name):
             sources.append((2,folder.name,folder/'private/owner'))
+    pair=etc/'bvpn-tap/pair.json'
+    if pair.is_file() and not pair.is_symlink():
+        try:
+            cfg=json.loads(pair.read_text())
+            peer=str(ipaddress.IPv4Address(cfg['de']))
+            for i in range(8):
+                yield 9,f'bvpn-tap@{i+1}',peer,int(cfg['link'])+i
+        except (OSError,ValueError,TypeError,KeyError):
+            yield 9,'bvpn-tap',None,None
     for n,unit,path in sources:
         try:
             if not path.is_file() or path.is_symlink():
@@ -612,7 +629,7 @@ def managed_links(root=Path('/')):
 def link_pids():
     out=sp.check_output(['systemctl','list-units','--type=service','--state=running',
                          '--no-legend','--plain','--no-pager','tcp-pilot.service',
-                         'tw-trial-*.service','atlax-multi.service','bestvpn-*-entry.service'],
+                         'tw-trial-*.service','atlax-multi.service','bestvpn-*-entry.service','bvpn-tap@*.service'],
                         text=True,timeout=3,stderr=sp.DEVNULL)
     units=[line.split()[0] for line in out.splitlines() if line.strip()]
     if not units:
@@ -661,7 +678,7 @@ def established_links(records,owners):
         for pid in re.findall(r'pid=(\d+)',proc):
             matches.add((int(pid),peer,local_port,remote_port))
     return {u for n,u,peer,link in records for pid,addr,src,dst in matches
-            if pid in owners.get(u,()) and peer==addr and link==(dst if n<=2 else src)}
+            if pid in owners.get(u,()) and peer==addr and link==(dst if n<=2 or n==9 else src)}
 
 
 def show_links():
@@ -699,15 +716,17 @@ def main():
         raise RuntimeError('Run as root on the entry host.')
     while True:
         ENTRY_IP=detect_entry()
-        heading('v4.0.10 beta   /   TCP tunnels')
+        heading('v4.1.0 beta   /   TCP tunnels')
         print('  Iran IPv4:',ENTRY_IP or 'enter manually (no unique public address detected)')
         show_links()
         print('  Install the offline package on the IRAN host for all options.')
         for n,(name,note,_) in sorted(TUNNELS.items()):
+            if n==9: continue
             option(n,name,note,{1:91,2:92,3:94,4:93,5:95,6:96,7:97}[n])
         status = ping_status()
         label = {'enabled':'closing ping', 'disabled':'enable ping'}.get(status,'toggle ping')
         option(8,label,f'[LOCAL IPv4 replies: {status}]',93)
+        option(9,*TUNNELS[9][:2],92)
         option(0,'Exit','')
         if notice:
             print(notice)

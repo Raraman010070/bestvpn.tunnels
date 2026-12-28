@@ -7,11 +7,21 @@ target=Path('bestvpn.tunnels-v4.0-beta.zip')
 with zipfile.ZipFile(target.with_suffix('.tmp'),'w',zipfile.ZIP_DEFLATED) as z:
     for name in ('__main__.py','install.sh','bestvpn.tunnels','tcp-pilot.py','tlswrapper.py',
                  'tlswrapper-v4.1.1.bundle','atlax-multi.bundle','README.md','README-v3.2.md',
-                 'ATLAX-TESTS.txt','atlax-multi-source.tar.gz','reverse.py','build-offline.py'):
+                 'ATLAX-TESTS.txt','atlax-multi-source.tar.gz','reverse.py','tap.py','build-offline.py'):
         z.write(name)
     sums=[]
+    tap=runpy.run_path('tap.py')
+    for name,data in tap['packages'](Path('packages'),True):
+        z.writestr('archives/'+name,data)
+        sums.append(hashlib.sha256(data).hexdigest()+"  "+name)
     for number in range(4,8):
-        name,data=mod['download'](number)
+        local=Path('archives')/mod['RELEASES'][number][2]
+        if local.exists() and (local.parent/'SHA256SUMS').exists():
+            name,data=local.name,local.read_bytes()
+            if hashlib.sha256(data).hexdigest()+'  '+name not in (local.parent/'SHA256SUMS').read_text().splitlines():
+                raise ValueError(name)
+        else:
+            name,data=mod['download'](number)
         z.writestr('archives/'+name,data)
         sums.append(hashlib.sha256(data).hexdigest()+"  "+name)
         print(name,hashlib.sha256(data).hexdigest(),flush=True)
