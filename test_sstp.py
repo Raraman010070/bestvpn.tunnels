@@ -8,7 +8,7 @@ class SSTP(unittest.TestCase):
         self.c=dict(ir='192.0.2.1',de='192.0.2.2',ssh=22,link=27441,ports=[41680,42760],id='a'*24)
     def test_order(self):
         g=runpy.run_path('bestvpn.tunnels')
-        self.assertEqual(list(g['MENU_IDS'].values()),[10,1,2,3,4,5,6,7,9,11])
+        self.assertEqual(list(g['MENU_IDS'].values()),[10,1,2,3,4,5,6,7,9,11,12])
         self.assertIn('UDP',g['TUNNELS'][g['MENU_IDS'][1]][1])
     def test_ports(self):
         s.validate(self.c)

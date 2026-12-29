@@ -601,12 +601,12 @@ def reverse_menu(n):
         raise RuntimeError('Unexpected reverse manager revision')
     return runpy.run_path(str(path))['menu'](n,ask_entry)
 
-TAP_HASH='24cc105b2076dbdbf12fdd173f0785ad5d03e54752998d5206d6b63f408dce5c'
-def tap_menu():
-    path=Path('/usr/local/lib/bestvpn.tunnels')/(TAP_HASH+'.py')
+TAP_HASH='e12fa522e1fd32723942e1eb1c2711c3e8ae83561d7ac9b8a838873264beca9d'
+def tap_menu(tun=False):
+    path=library()/(TAP_HASH+'.py')
     if digest(path)!=TAP_HASH:
-        raise RuntimeError('Unexpected TAP manager revision')
-    return runpy.run_path(str(path))['menu'](ask_entry)
+        raise RuntimeError('Unexpected OpenVPN manager revision')
+    return runpy.run_path(str(path),init_globals={'TUN_MODE':tun})['menu'](ask_entry)
 
 FOU_HASH='46a5de64717611a8d572866fc5fb677fda2548cd8928e50317a4e8c0548ff6ca'
 def fou_menu():
@@ -623,8 +623,9 @@ def sstp_menu():
     return runpy.run_path(str(path))['menu'](ask_entry)
 
 # Keep internal engine IDs stable for existing records and archive lookup.
-MENU_IDS={1:10,2:1,3:2,4:3,5:4,6:5,7:6,8:7,10:9,11:11}
+MENU_IDS={1:10,2:1,3:2,4:3,5:4,6:5,7:6,8:7,10:9,11:11,12:12}
 TUNNELS = {
+    12: ('OpenVPN TUN Multi-Link 8 / 20K','[TCP / RUN ON IRAN]',lambda:tap_menu(True)),
     11: ('SSTP Multi-Link 8 TCP / 20K','[RUN ON IRAN]',sstp_menu),
     10: ('Personal FOU + IPIP','[UDP LINK / RUN ON IRAN]',fou_menu),
     9: ('OpenVPN TAP 8-Link Multi-Port','[RUN ON IRAN]',tap_menu),
@@ -685,15 +686,16 @@ def managed_links(root=Path('/')):
                     yield 11,f'bvpn-sstp@{i+1}',peer,int(cfg['link'])+i
         except (OSError,ValueError,TypeError,KeyError):
             yield 11,'bvpn-sstp',None,None
-    pair=etc/'bvpn-tap/pair.json'
-    if pair.is_file() and not pair.is_symlink():
-        try:
-            cfg=json.loads(pair.read_text())
-            peer=str(ipaddress.IPv4Address(cfg['de']))
-            for i in range(8):
-                yield 9,f'bvpn-tap@{i+1}',peer,int(cfg['link'])+i
-        except (OSError,ValueError,TypeError,KeyError):
-            yield 9,'bvpn-tap',None,None
+    for n,prefix in ((9,'bvpn-tap'),(12,'bvpn-tun')):
+        pair=etc/prefix/'pair.json'
+        if pair.is_file() and not pair.is_symlink():
+            try:
+                cfg=json.loads(pair.read_text())
+                peer=str(ipaddress.IPv4Address(cfg['de']))
+                for i in range(8):
+                    yield n,f'{prefix}@{i+1}',peer,int(cfg['link'])+i
+            except (OSError,ValueError,TypeError,KeyError):
+                yield n,prefix,None,None
     for n,unit,path in sources:
         try:
             if not path.is_file() or path.is_symlink():
@@ -725,7 +727,7 @@ def managed_links(root=Path('/')):
 def link_pids():
     out=sp.check_output(['systemctl','list-units','--type=service','--state=running',
                          '--no-legend','--plain','--no-pager','tcp-pilot.service',
-                         'tw-trial-*.service','atlax-multi.service','bestvpn-*-entry.service','bvpn-tap@*.service','bvpn-sstp@*.service'],
+                         'tw-trial-*.service','atlax-multi.service','bestvpn-*-entry.service','bvpn-tap@*.service','bvpn-tun@*.service','bvpn-sstp@*.service'],
                         text=True,timeout=3,stderr=sp.DEVNULL)
     units=[line.split()[0] for line in out.splitlines() if line.strip()]
     if not units:
@@ -774,7 +776,7 @@ def established_links(records,owners):
         for pid in re.findall(r'pid=(\d+)',proc):
             matches.add((int(pid),peer,local_port,remote_port))
     return {u for n,u,peer,link in records for pid,addr,src,dst in matches
-            if pid in owners.get(u,()) and peer==addr and link==(dst if n<=2 or n in (9,11) else src)}
+            if pid in owners.get(u,()) and peer==addr and link==(dst if n<=2 or n in (9,11,12) else src)}
 
 
 def show_links():
@@ -824,18 +826,18 @@ def main():
         raise RuntimeError('Run as root on the entry host.')
     while True:
         ENTRY_IP=detect_entry()
-        heading('v4.3.0 beta   /   Tunnels')
+        heading('v4.4.0 beta   /   Tunnels')
         print('  Iran IPv4:',ENTRY_IP or 'enter manually (no unique public address detected)')
         show_links()
         print('  Install the offline package on the IRAN host for all options.')
-        for slot in range(1,12):
+        for slot in range(1,13):
             if slot==9:
                 status=ping_status()
                 label={'enabled':'closing ping','disabled':'enable ping'}.get(status,'toggle ping')
                 option(slot,label,f'[LOCAL IPv4 replies: {status}]',93)
             else:
                 n=MENU_IDS[slot]
-                option(slot,*TUNNELS[n][:2],{1:91,2:92,3:94,4:93,5:95,6:96,7:97,9:92,10:94,11:96}[n])
+                option(slot,*TUNNELS[n][:2],{1:91,2:92,3:94,4:93,5:95,6:96,7:97,9:92,10:94,11:96,12:92}[n])
         option(0,'Exit','')
         if notice:
             print(notice)

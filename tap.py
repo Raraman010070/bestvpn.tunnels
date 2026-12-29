@@ -1,4 +1,4 @@
-"""Eight independent point-to-point TAP links with per-port health checks."""
+"""Eight independent point-to-point OpenVPN TAP or TUN links with per-port health checks."""
 import base64, concurrent.futures, hashlib, ipaddress, json, os, platform, secrets
 import shlex, shutil, socket, subprocess as sp, sys, tempfile, time, urllib.request
 from pathlib import Path
@@ -13,13 +13,20 @@ PACKAGES = {
     "pool/main/libn/libnl3/libnl-3-200_3.7.0-0.3build1.1_amd64.deb": "15b3f61db753dc3db6f62f4259f8b822299343e500886776486612a13a2ed247",
     "pool/main/libn/libnl3/libnl-genl-3-200_3.7.0-0.3build1.1_amd64.deb": "9ca0cb63f295d00e6346b9924278c07cfc61311cbd288b805b06e25aa08c9fd8"
 }
-ROOT = Path('/etc/bvpn-tap')
+# Each menu invocation loads an isolated module. Pass the same mode to the SSH peer.
+TUN = globals().get("TUN_MODE",False)
+MODE = 'tun' if TUN else 'tap'
+PREFIX = 'bvpn-'+MODE
+ROOT = Path('/etc')/PREFIX
+BBR = Path('/etc/sysctl.d')/('99-'+PREFIX+'.conf')
 SYSTEM = Path('/etc/systemd/system')
 LINKS = range(1,9)
-UNITS = [f'bvpn-tap@{i}.service' for i in LINKS]
-FILTER = 'bvpn-link-filter.service'
-ROUTER = 'bvpn-router.service'
-TEMPLATE = 'bvpn-tap@.service'
+UNITS = [f'{PREFIX}@{i}.service' for i in LINKS]
+FILTER = 'bvpn-tun-filter.service' if TUN else 'bvpn-link-filter.service'
+ROUTER = 'bvpn-tun-router.service' if TUN else 'bvpn-router.service'
+RUNTIME = ROUTER.removesuffix('.service')
+TEMPLATE = PREFIX+'@.service'
+FIRST = 27541 if TUN else 27001
 ARCHIVES = Path('/usr/local/lib/bestvpn.tunnels/archives')
 
 def packages(folder, online=False):
@@ -43,6 +50,8 @@ def ports(raw):
     return values
 
 def address(i,side):
+    if TUN:
+        return f'10.98.{i}.{side}'
     return f'10.96.{50+i}.{side}'
 
 def config(c,i,server,fp):
@@ -50,15 +59,17 @@ def config(c,i,server,fp):
     target = c['de']
     mode = (f'proto tcp4-server\nlocal {target}\nport {p}\ntls-server\ndh none'
             if server else f'proto tcp4-client\nremote {target} {p}\nnobind\ntls-client\nconnect-retry 2 10\nconnect-timeout 8')
-    return f"""dev tapbv{i}
-dev-type tap
-{mode}
+    dst = address(i,1 if server else 2) if TUN else '255.255.255.252'
+    options = 'topology p2p\ndisable-dco\n' if TUN else ''
+    return f"""dev {MODE}bv{i}
+dev-type {MODE}
+{options}{mode}
 cert host.crt
 key host.key
 peer-fingerprint {fp}
 tls-version-min 1.2
 data-ciphers AES-256-GCM
-ifconfig {address(i,2 if server else 1)} 255.255.255.252
+ifconfig {address(i,2 if server else 1)} {dst}
 tun-mtu 1400
 socket-flags TCP_NODELAY
 ping 5
@@ -69,11 +80,11 @@ verb 3
 """
 
 def router(c):
-    result = """global
-    maxconn 12000
+    result = f"""global
+    maxconn {20000 if TUN else 12000}
     user nobody
     group nogroup
-    stats socket /run/bvpn-router/stats mode 600 level user
+    stats socket /run/{RUNTIME}/stats mode 600 level user
 defaults
     mode tcp
     timeout connect 4s
@@ -100,10 +111,10 @@ def ctl(*args):
     run('systemctl',*args,stdout=sys.stderr)
 
 def checks(c,server):
-    if Path("/etc/sysctl.d/99-bvpn-tap.conf").is_symlink() or Path("/etc/sysctl.d/99-bvpn-tap.conf").exists() or ROOT.exists() or any((SYSTEM/u).exists() for u in (ROUTER,FILTER,TEMPLATE)):
-        raise RuntimeError('Existing TAP installation. No overwrite.')
+    if BBR.is_symlink() or BBR.exists() or os.path.lexists(ROOT) or any(os.path.lexists(SYSTEM/u) for u in (ROUTER,FILTER,TEMPLATE)):
+        raise RuntimeError(f'Existing {MODE.upper()} installation. No overwrite.')
     if platform.machine()!='x86_64' or platform.freedesktop_os_release().get('VERSION_ID')!='24.04':
-        raise RuntimeError('TAP bundle requires Ubuntu 24.04 amd64')
+        raise RuntimeError(f'{MODE.upper()} bundle requires Ubuntu 24.04 amd64')
     for exe in ['ip','dpkg-deb','openssl','systemctl','sysctl']+(['iptables'] if server else []):
         if not shutil.which(exe):
             raise RuntimeError('Missing '+exe)
@@ -112,10 +123,10 @@ def checks(c,server):
     routes = json.loads(sp.check_output(['ip','-j','-4','route']))
     for i in LINKS:
         block = ipaddress.ip_network(address(i,0)+'/30')
-        if Path(f'/sys/class/net/tapbv{i}').exists() or any(
+        if Path(f'/sys/class/net/{MODE}bv{i}').exists() or any(
             block.overlaps(ipaddress.ip_network(r['dst'],strict=False))
             for r in routes if r.get('dst','default')!='default'):
-            raise RuntimeError(f'TAP interface or route in use for {block}')
+            raise RuntimeError(f'{MODE.upper()} interface or route in use for {block}')
     for p in (range(c['link'],c['link']+8) if server else c['ports']):
         with socket.socket() as s:
             s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
@@ -186,7 +197,7 @@ def configure(c,server,fp):
     for i in LINKS:
         (ROOT/f'{i}.conf').write_text(config(c,i,server,fp))
     if server:
-        match=f"-d {c['de']} -p tcp --dport {c['link']}:{c['link']+7} ! -s {c['ir']} -m comment --comment bvpn-tap -j DROP"
+        match=f"-d {c['de']} -p tcp --dport {c['link']}:{c['link']+7} ! -s {c['ir']} -m comment --comment {PREFIX} -j DROP"
         (SYSTEM/FILTER).write_text(f"""[Unit]
 After=network.target
 [Service]
@@ -202,7 +213,7 @@ WantedBy=multi-user.target
         run(ROOT/'runtime/usr/sbin/haproxy','-c','-f',ROOT/'haproxy.cfg',
             env=dict(os.environ,LD_LIBRARY_PATH=libs(ROOT)),stdout=sys.stderr)
         (SYSTEM/ROUTER).write_text(service('haproxy -db -f haproxy.cfg','Wants='+' '.join(UNITS),
-                                           'RuntimeDirectory=bvpn-router\nLimitNOFILE=65536'))
+                                           f'RuntimeDirectory={RUNTIME}\nLimitNOFILE=65536'))
     extra=f'Requires={FILTER}\nAfter={FILTER}' if server else ''
     (SYSTEM/TEMPLATE).write_text(service('openvpn --config %i.conf',extra))
     ctl('daemon-reload')
@@ -210,7 +221,7 @@ WantedBy=multi-user.target
         run('modprobe','tcp_bbr')
         run('sysctl','-w','net.ipv4.tcp_congestion_control=bbr',stdout=sys.stderr)
     (ROOT/'bbr.conf').write_text('net.ipv4.tcp_congestion_control = bbr\n')
-    Path('/etc/sysctl.d/99-bvpn-tap.conf').symlink_to(ROOT/'bbr.conf')
+    BBR.symlink_to(ROOT/'bbr.conf')
     ctl('enable','--now',*UNITS)
 
 def owned(c):
@@ -228,7 +239,7 @@ def manage(c,server,op):
                 ctl('disable','--now',*group)
         for unit in (TEMPLATE,FILTER if server else ROUTER):
             (SYSTEM/unit).unlink(missing_ok=True)
-        f=Path('/etc/sysctl.d/99-bvpn-tap.conf')
+        f=BBR
         if f.is_symlink() and f.readlink()==ROOT/'bbr.conf':
             f.unlink()
         ctl('daemon-reload')
@@ -256,7 +267,7 @@ def peer():
         manage(c,True,op)
 
 def remote(c,op,**kw):
-    code=Path(__file__).read_text()+'\npeer()\n'
+    code=f'TUN_MODE={TUN!r}\n'+Path(__file__).read_text()+'\npeer()\n'
     return sp.check_output(['ssh','-4','-o','ConnectTimeout=12','-o','ClearAllForwardings=yes',
         '-o','ForwardAgent=no','-o','StrictHostKeyChecking=ask','-p',str(c['ssh']),'root@'+c['de'],
         'python3 -I -c '+shlex.quote(code)],input=json.dumps(dict(pair=c,op=op,**kw)).encode(),
@@ -282,6 +293,13 @@ def ready(c):
                 raise RuntimeError(f'Unreachable (link,port): {failed[:12]}')
             time.sleep(2)
 
+def listener(addr,port):
+    try:
+        with socket.create_connection((addr,port),1):
+            return True
+    except OSError:
+        return False
+
 def verify(c):
     ready(c)
     for p in c['ports']:
@@ -292,11 +310,11 @@ def install(entry):
     ir=str(ipaddress.IPv4Address(entry()))
     de=str(ipaddress.IPv4Address(input('Exit IPv4 > ').strip()))
     public=ports(input('User TCP ports [41680,42760,...] > '))
-    start=int(input('First of eight link TCP ports [27001] > ').strip() or 27001)
+    start=int(input(f'First of eight link TCP ports [{FIRST}] > ').strip() or FIRST)
     ssh=int(input('Exit SSH port [22] > ').strip() or 22)
-    if ir==de or not 1<=start<=65528 or not 1<=ssh<=65535 or set(range(start,start+8)) & set(public+[ssh]):
+    if ir==de or set(public)&{22,ssh} or not 1<=start<=65528 or not 1<=ssh<=65535 or set(range(start,start+8)) & set(public+[ssh]):
         raise ValueError('Check IP addresses and overlapping ports')
-    c=dict(number=9,ir=ir,de=de,ports=public,link=start,ssh=ssh,pair=secrets.token_hex(16))
+    c=dict(number=12 if TUN else 9,ir=ir,de=de,ports=public,link=start,ssh=ssh,pair=secrets.token_hex(16))
     checks(c,False)
     print(f'{ir} -> {de} via TCP {start}-{start+7}, user ports {public}. Enable BBR on both.')
     if input('Type INSTALL to proceed > ').strip()!='INSTALL':
@@ -312,6 +330,10 @@ def install(entry):
         configure(c,False,other)
         ready(c)
         ctl('enable','--now',ROUTER)
+        for _ in range(30):
+            if all(listener(c['ir'],p) for p in public):
+                break
+            time.sleep(0.2)
         verify(c)
         return True
     except BaseException:
@@ -327,7 +349,7 @@ def install(entry):
 
 def menu(entry):
     while True:
-        print('TAP 8-Link TCP | 1 Install pair  2 Status  3 Restart  4 Stop  5 Start  6 Logs  7 Remove pair  0 Back')
+        print(f'{MODE.upper()} 8-Link TCP | 1 Install pair  2 Status  3 Restart  4 Stop  5 Start  6 Logs  7 Remove pair  0 Back')
         choice=input('Choice > ').strip()
         if choice=='0':
             return False
@@ -337,12 +359,15 @@ def menu(entry):
             continue
         if choice not in '234567' or len(choice)!=1:
             continue
+        if not (ROOT/'pair.json').is_file():
+            print('No managed pair. Standalone trial installations are left unchanged.')
+            continue
         c=json.loads((ROOT/'pair.json').read_text())
         if choice=='2':
             print(c['de'],c['ports'])
             verify(c)
         elif choice=='6':
-            run('journalctl','-u','bvpn-tap@*','-u',ROUTER,'-n','30','--no-pager')
+            run('journalctl','-u',PREFIX+'@*','-u',ROUTER,'-n','30','--no-pager')
         else:
             op={'3':'restart','4':'stop','5':'start','7':'remove'}[choice]
             if op=='remove' and input('Type REMOVE > ')!='REMOVE':

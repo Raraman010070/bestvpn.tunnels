@@ -1,8 +1,8 @@
-# bestvpn.tunnels · v4.3.0 beta
+# bestvpn.tunnels · v4.4.0 beta
 
 Telegram ID : [https://t.me/raman_cv](https://t.me/raman_cv)
 
-After a successful installation, all ten tunnel options return directly to the main
+After a successful installation, all eleven tunnel options return directly to the main
 menu with a confirmation message. No extra Enter or Back is required.
 
 The main menu refreshes the active tunnel and exit IPv4 on each redraw.
@@ -10,7 +10,7 @@ It checks locally managed systemd services and their established TCP links.
 No SSH login is required for this view. This is a socket snapshot, not an
 end-to-end application test. Removing the last pair clears the displayed peer.
 
-Nine TCP tunnel managers and one FOU/IPIP option. Run all ten installers on the
+Ten TCP tunnel managers and one FOU/IPIP option. Run all eleven installers on the
 **Iran entry server**, not the exit server. The exit needs SSH access from Iran
 during installation and paired management, with a verified host key.
 
@@ -156,13 +156,31 @@ Existing standalone test units are never adopted or overwritten. Removal
 deletes managed SSTP files locally first and prompts for matching exit cleanup.
 System packages remain installed. BBR settings are preserved.
 
+### 12 · OpenVPN TUN Multi-Link (Ubuntu 24.04 amd64)
+
+Run on Iran and select 12 then 1. Enter the exit IPv4 and matching TCP user
+ports such as `41680,42760`. Permit the eight consecutive TCP ports on the
+exit from the Iran address only (default 27541–27548). Each server needs
+/dev/net/tun and the prerequisites listed for option 10. The full ZIP carries
+the same verified OpenVPN and HAProxy packages as TAP. Only Iran needs the ZIP.
+SSH transfers the exit files and each host creates its own private key.
+
+The eight layer-3 point-to-point links use 10.98.1.1/2 through 10.98.8.1/2,
+MTU 1400, TCP, pinned peer certificates (825 days), and AES-256-GCM.
+Reserve these address pairs and make Xray reachable at all exit tunnel
+addresses. Restrict direct public access to Xray separately. HAProxy shares
+a 20,000-connection limit across all user ports. This is not a load test.
+BBR is enabled on both endpoints. Use Status to check every port through
+all eight paths. Remove deletes Iran first, then offers optional exit cleanup.
+Updating the menu does not adopt or overwrite existing standalone trial units.
+
 ### ZIP variants
 
 * The manager ZIP includes the original three bundles. Options 5–8 fetch their
   selected release once per install on the exit using official release digests.
   No GitHub access is needed from Iran. Launch with the actual manager ZIP name.
-* For options 1–10 without downloads on either server, run
-  `python3 -I bestvpn.tunnels-v4.3.0-manager.zip build` on a connected Linux host
+* For options 1–10 and 12 without downloads on either server, run
+  `python3 -I bestvpn.tunnels-v4.4.0-manager.zip build` on a connected Linux host
   or run `python3 -I build-offline.py` from this checkout. Transfer the resulting
   `bestvpn.tunnels-v4.0-beta.zip` to Iran. Check its SHA256 over a trusted channel.
   The Offline package workflow also builds this ZIP and runs loopback tests.
@@ -176,7 +194,7 @@ System packages remain installed. BBR settings are preserved.
 ## Installation
 
 Linux with systemd, Python 3.10+, OpenSSH client on Iran and server on exit,
-and OpenSSL. Run as root. The ZIP includes binaries for options 1–10 where needed;
+and OpenSSL. Run as root. The ZIP includes binaries for options 1–10 and 12 where needed;
 no apt or unzip installation is performed by the launcher. TLSWrapper retains
 its existing platform requirements; Atlax includes Linux amd64 and arm64.
 
