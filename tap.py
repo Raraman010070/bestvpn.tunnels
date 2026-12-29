@@ -347,8 +347,16 @@ def menu(entry):
             op={'3':'restart','4':'stop','5':'start','7':'remove'}[choice]
             if op=='remove' and input('Type REMOVE > ')!='REMOVE':
                 continue
+            if op=='remove':
+                manage(c,False,op)
+                print('Iran removed.')
+                if input('Also remove matching exit at '+c['de']+'? [y/N] > ').strip().lower() in ('y','yes'):
+                    try:
+                        remote(c,op)
+                        print('Exit cleanup completed.')
+                    except (OSError,sp.SubprocessError):
+                        print('Iran removed. Exit cleanup unconfirmed.')
+                return False
             remote(c,op)
             manage(c,False,op)
             print('Completed',op)
-            if op=='remove':
-                return False

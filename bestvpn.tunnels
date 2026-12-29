@@ -1,6 +1,6 @@
 #!/usr/bin/python3 -I
 # bestvpn.tunnels | managed entry menu
-"""Manage seven TCP tunnels on a Linux entry host."""
+"""Manage TCP and FOU tunnels on a Linux entry host."""
 import re
 import hashlib
 import ipaddress
@@ -237,6 +237,71 @@ def summary(p, cfg):
     print('-' * 54)
 
 
+def optional_exit(host,callback):
+    print('Iran removed. Xray was left unchanged.')
+    if not yes('Also remove matching exit at '+host+'?'):
+        return
+    try:
+        callback()
+        print('Exit cleanup completed.')
+    except (OSError,ValueError,RuntimeError,sp.SubprocessError):
+        print('Iran removed. Exit cleanup unconfirmed. Verify the exit separately.')
+
+
+def remove_pilot(p,cfg):
+    with p['operation_lock']():
+        check_pair(p,cfg,'entry')
+        source=PILOT.read_bytes()
+        p['cleanup']()
+    def remove_exit():
+        proc=p['remote'](dict(cfg,action='remove'),source)
+        try:
+            if not p['consume'](proc.stdout).get('removed'):
+                raise RuntimeError('No confirmation')
+        finally:
+            p['finish'](proc)
+    optional_exit(cfg['de'],remove_exit)
+
+
+def remove_tls(t,records):
+    import contextlib
+    with t['locked']():
+        current=t['inventory']()
+        for row in records:
+            if current.get(row[2])!=row:
+                raise RuntimeError('Configuration changed')
+            t['select'](row)
+            t['Host']('entry').owned()
+        for row in records:
+            t['select'](row)
+            t['Host']('entry').remove()
+    for ip,port in sorted({(x[1],x[4]) for x in records}):
+        rows=[x for x in records if (x[1],x[4])==(ip,port)]
+        def remove_exit():
+            t['select'](rows[0])
+            with contextlib.closing(t['Remote']()) as other:
+                for row in rows:
+                    other.request('select',*row)
+                    other.request('remove')
+        optional_exit(ip,remove_exit)
+
+
+def remove_atlax():
+    bundle=library()/(ATLAX_HASH+'.atlax.zip')
+    if digest(bundle)!=ATLAX_HASH:
+        raise RuntimeError('Atlax package checksum mismatch')
+    a=runpy.run_path(str(bundle))
+    cfg=a['local_config']()
+    if not cfg or cfg['role']!='relay':
+        raise RuntimeError('Not an Iran relay')
+    req=json.dumps(dict(action='remove',identity=a['local_identity'](cfg)),separators=(',',':'))
+    a['remove_local'](cfg)
+    def remove_exit():
+        with a['ssh_session'](cfg['germany'],cfg.get('ssh_port',22)) as conn:
+            conn.cmd('python3','-I',conn.upload(bundle),'peer','--request',req)
+    optional_exit(cfg['germany'],remove_exit)
+
+
 def manage(p, cfg):
     summary(p, cfg)
     for row in [
@@ -293,11 +358,11 @@ def manage(p, cfg):
         if yes('Replace exit port list with entry list?'):
             run_cli(PILOT, 'sync')
     elif key == '11':
-        print('Disconnect all sessions and delete TCP Pilot, its keys and settings on BOTH hosts.')
+        print('Disconnect all sessions and delete TCP Pilot on Iran first. Exit cleanup is optional.')
         print('The menu and Xray remain installed.')
         if ask('Type REMOVE to confirm') == 'REMOVE':
-            if run_cli(PILOT, 'remove'):
-                return False
+            remove_pilot(p,cfg)
+            return False
         else:
             print('Cancelled.')
     else:
@@ -437,14 +502,15 @@ def tw_menu():
                 if act in ('remove','stop','restart','multi','single'):
                     print('Open sessions on selected ports will disconnect.')
                 if act=='remove':
-                    print('Delete the selected services and keys on both hosts. Xray stays unchanged.')
+                    print('Delete selected services and keys on Iran first. Exit cleanup is optional. Xray stays unchanged.')
                     if ask('Type REMOVE to confirm')!='REMOVE':
                         continue
                 elif act!='status' and not yes('Apply on both hosts?'):
                     continue
-                t['execute'](act,[records[n] for n in selected])
                 if act=='remove':
+                    remove_tls(t,[records[n] for n in selected])
                     return
+                t['execute'](act,[records[n] for n in selected])
             else:
                 print('Unknown choice.')
         except (ValueError,RuntimeError,OSError,sp.SubprocessError) as exc:
@@ -520,28 +586,37 @@ def atlax_menu():
         elif k=='9':
             sp.run(['journalctl','-u','atlax-multi','-n','40','--no-pager'])
         elif k=='10':
-            print('Delete Atlax services, certificates and configuration on both hosts. Xray stays unchanged. Firewall rules remain.')
-            if ask('Type REMOVE to confirm')=='REMOVE' and atlax_cli('uninstall'):
+            print('Delete Atlax on Iran first. Exit cleanup is optional. Xray stays unchanged. Firewall rules remain.')
+            if ask('Type REMOVE to confirm')=='REMOVE':
+                remove_atlax()
                 return
         else:print('Unknown choice.')
         ask('Press Enter to continue')
 
 
-REVERSE_HASH='7f1fb86654167ee2c49f0a8a784e1b892cebe87e01f476fca437a1e9b7ae730d'
+REVERSE_HASH='ae96b2142328d3c48f7e9689317e5aea560558ac71130d4e9d6224488514f42b'
 def reverse_menu(n):
     path=Path('/usr/local/lib/bestvpn.tunnels')/(REVERSE_HASH+'.py')
     if digest(path)!=REVERSE_HASH:
         raise RuntimeError('Unexpected reverse manager revision')
     return runpy.run_path(str(path))['menu'](n,ask_entry)
 
-TAP_HASH='7e285afe30e2851a209649e343945b55c36d82137c9c3bd73a9aba574aea6d8a'
+TAP_HASH='24cc105b2076dbdbf12fdd173f0785ad5d03e54752998d5206d6b63f408dce5c'
 def tap_menu():
     path=Path('/usr/local/lib/bestvpn.tunnels')/(TAP_HASH+'.py')
     if digest(path)!=TAP_HASH:
         raise RuntimeError('Unexpected TAP manager revision')
     return runpy.run_path(str(path))['menu'](ask_entry)
 
+FOU_HASH='46a5de64717611a8d572866fc5fb677fda2548cd8928e50317a4e8c0548ff6ca'
+def fou_menu():
+    path=library()/(FOU_HASH+'.py')
+    if digest(path)!=FOU_HASH:
+        raise RuntimeError('Unexpected FOU manager revision')
+    return runpy.run_path(str(path))['menu'](ask_entry)
+
 TUNNELS = {
+    10: ('Personal FOU + IPIP','[UDP LINK / RUN ON IRAN]',fou_menu),
     9: ('OpenVPN TAP 8-Link Multi-Port','[RUN ON IRAN]',tap_menu),
     4: ('Molehill Reverse TCP', '[RUN ON IRAN]', lambda: reverse_menu(4)),
     5: ('FRP Reverse TCP', '[RUN ON IRAN]', lambda: reverse_menu(5)),
@@ -683,6 +758,18 @@ def established_links(records,owners):
 
 def show_links():
     rows=list(managed_links())
+    fou=Path('/etc/bestvpn-fou/pair.json')
+    if fou.is_file():
+        try:
+            data=json.loads(fou.read_text())
+            if data['side']=='entry':
+                active=sp.run(['systemctl','is-active','--quiet','bestvpn-fou.service'],timeout=3).returncode==0
+                print('  FOU + IPIP | Exit IPv4:',str(ipaddress.IPv4Address(data['de'])),
+                      '| interface service:', 'active (use Status to probe)' if active else 'inactive')
+                if not rows:
+                    return
+        except (ValueError,KeyError,OSError,sp.SubprocessError):
+            print('  Unable to read FOU status')
     if not rows:
         print('  Active tunnel: --   |   Exit IPv4: --   [NOT CONNECTED]')
         return
@@ -716,17 +803,18 @@ def main():
         raise RuntimeError('Run as root on the entry host.')
     while True:
         ENTRY_IP=detect_entry()
-        heading('v4.1.0 beta   /   TCP tunnels')
+        heading('v4.2.0 beta   /   Tunnels')
         print('  Iran IPv4:',ENTRY_IP or 'enter manually (no unique public address detected)')
         show_links()
         print('  Install the offline package on the IRAN host for all options.')
         for n,(name,note,_) in sorted(TUNNELS.items()):
-            if n==9: continue
+            if n>=9: continue
             option(n,name,note,{1:91,2:92,3:94,4:93,5:95,6:96,7:97}[n])
         status = ping_status()
         label = {'enabled':'closing ping', 'disabled':'enable ping'}.get(status,'toggle ping')
         option(8,label,f'[LOCAL IPv4 replies: {status}]',93)
         option(9,*TUNNELS[9][:2],92)
+        option(10,*TUNNELS[10][:2],94)
         option(0,'Exit','')
         if notice:
             print(notice)

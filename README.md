@@ -1,8 +1,8 @@
-# bestvpn.tunnels · v4.1.0 beta
+# bestvpn.tunnels · v4.2.0 beta
 
 Telegram ID : [https://t.me/raman_cv](https://t.me/raman_cv)
 
-After a successful installation, all eight options return directly to the main
+After a successful installation, all nine tunnel options return directly to the main
 menu with a confirmation message. No extra Enter or Back is required.
 
 The main menu refreshes the active tunnel and exit IPv4 on each redraw.
@@ -10,7 +10,7 @@ It checks locally managed systemd services and their established TCP links.
 No SSH login is required for this view. This is a socket snapshot, not an
 end-to-end application test. Removing the last pair clears the displayed peer.
 
-Eight TCP tunnel managers in one English menu. Run all eight installers on the
+Eight TCP tunnel managers and one FOU/IPIP option. Run all nine installers on the
 **Iran entry server**, not the exit server. The exit needs SSH access from Iran
 during installation and paired management, with a verified host key.
 
@@ -66,12 +66,19 @@ port, and the SSH port. Confirm with INSTALL. The exit must already accept
 TCP on 127.0.0.1 at the requested user port. Test the actual Xray profile
 against the entry IP. A listening port alone does not prove end-to-end traffic.
 Choices 2–7 show status, restart, stop, start, show logs or remove the pair.
-Removal requires REMOVE and leaves the locked service accounts and state
-directories. Stop is temporary until reboot. No firewall, BBR or Xray changes.
+Removal requires REMOVE. Locked system accounts and state directories remain for administrator review. Stop is temporary until reboot. No firewall, BBR or Xray changes.
 Existing manually installed services are not imported or replaced. If a link
 fails, inspect both logs and check the two firewall rules. A failed exit install
 may leave the entry ready for inspection. Use Remove pair before reinstall.
 TLS certificates for FRP and GOST last 825 days. Reinstall before expiry.
+
+### Local-first uninstall
+
+In the launcher, confirm full removal with REMOVE. The entry is removed first.
+Press Enter to skip the exit or y to request SSH cleanup of the matching exit.
+This also works after an exit rebuild. Skipping SSH leaves any surviving exit
+service running. Save its address first if you intend to clean it up later.
+No automatic fallback to an unverified SSH host key is used.
 
 ### GOST 64-link mode
 
@@ -113,13 +120,30 @@ Option 2 checks every port. Use 7 to remove a managed pair before changing
 ports. Removing the pair leaves the current kernel BBR setting in place.
 Standalone trial units are not overwritten. Check system logs with 6.
 
+### 10 · Personal FOU / IPIP
+
+Adapted from [personal-fou-tunnel](https://github.com/Raraman010070/personal-fou-tunnel).
+Run on Iran. This paired version manages one FOU interface per host, independent
+of legacy pft-manager installs. Enter comma-separated TCP user ports.
+The outer transport **requires UDP** (default 5555). Restrict it to the other
+endpoint at the provider firewall. FOU has no built-in encryption or peer
+authentication. Use encrypted applications over a trusted path.
+Both hosts need Linux fou/ipip, modprobe, iproute2, iptables and systemd.
+Use IPs assigned directly to each server. Exit TCP services must listen on
+the exit and tunnel IPv4 addresses. The default private subnet is 10.80.0.0/30,
+MTU 1400. Use a free UDP port and non-overlapping subnet. The entry enables
+IPv4 forwarding and applies scoped DNAT/SNAT and TCP MSS clamping.
+Removal deletes owned rules and interfaces, leaving host-wide forwarding
+unchanged for other services. An active interface alone does not verify
+reachability. Use Status to probe the exit ports.
+
 ### ZIP variants
 
 * The manager ZIP includes the original three bundles. Options 4–7 fetch their
   selected release once per install on the exit using official release digests.
   No GitHub access is needed from Iran. Launch with the actual manager ZIP name.
 * For zero downloads on both servers, run
-  `python3 -I bestvpn.tunnels-v4.1.0-manager.zip build` on a connected Linux host
+  `python3 -I bestvpn.tunnels-v4.2.0-manager.zip build` on a connected Linux host
   or run `python3 -I build-offline.py` from this checkout. Transfer the resulting
   `bestvpn.tunnels-v4.0-beta.zip` to Iran. Check its SHA256 over a trusted channel.
   The Offline package workflow also builds this ZIP and runs loopback tests.

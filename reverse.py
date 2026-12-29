@@ -224,6 +224,18 @@ def require_free(n,side):
         raise RuntimeError('Existing installation: '+u)
     if platform.machine() not in ('x86_64','amd64'):
         raise RuntimeError('Options 4-7 require Linux amd64')
+
+def remove_pair(n,c):
+    service(n,'entry',c,'remove')
+    print('Iran removed. No SSH connection has been attempted.')
+    if input('Also remove matching exit at '+c['de']+'? [y/N] > ').strip().lower() in ('y','yes'):
+        try:
+            call(c,'remove')
+            print('Exit cleanup completed.')
+        except (OSError,sp.SubprocessError,RuntimeError):
+            print('Iran removed. Exit cleanup unconfirmed. Verify the exit separately.')
+
+
 def service(n,side,c,op):
     d,path,u=names(n,side)
     if side=='exit' and op in ('status','remove') and not d.exists() and not path.exists():
@@ -487,13 +499,14 @@ def menu(n,entry_prompt=None):
         if c['number']!=n:
             raise ValueError('Inconsistent local pair')
         print(c['ir'],'->',c['de'],'user',','.join(map(str,user_ports(c))),'link',c['link'])
-        if op=='remove' and input('Type REMOVE to delete both services and configs > ')!='REMOVE':
+        if op=='remove' and input('Type REMOVE to delete Iran first (exit optional) > ')!='REMOVE':
             continue
-        if op in ('stop','remove'):
+        if op=='remove':
+            remove_pair(n,c)
+            return
+        if op=='stop':
             call(c,op)
             service(n,'entry',c,op)
-            if op=='remove':
-                return
         else:
             print('Entry:',flush=True)
             service(n,'entry',c,op)

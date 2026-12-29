@@ -60,7 +60,7 @@ class Dashboard(unittest.TestCase):
         self.assertIn('NOT CONNECTED',self.render([]))
 
     def test_remove_returns_to_main(self):
-        with patch.object(reverse,'names',return_value=(self.paths[7].parent,None,None)),patch.object(reverse,'call'),patch.object(reverse,'service'),patch('builtins.input',side_effect=['7','REMOVE']):
+        with patch.object(reverse,'names',return_value=(self.paths[7].parent,None,None)),patch.object(reverse,'call'),patch.object(reverse,'service'),patch('builtins.input',side_effect=['7','REMOVE','']):
             reverse.menu(7)
 
     def test_title(self):

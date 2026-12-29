@@ -7,7 +7,7 @@ os.umask(0o077)
 with tempfile.TemporaryDirectory() as root, zipfile.ZipFile(sys.argv[0]) as z:
     d=Path(root)
     for name in ('install.sh','bestvpn.tunnels','tcp-pilot.py','tlswrapper.py','tlswrapper-v4.1.1.bundle',
-                 'atlax-multi.bundle','reverse.py','tap.py','build-offline.py','README.md','README-v3.2.md',
+                 'atlax-multi.bundle','reverse.py','tap.py','fou.py','build-offline.py','README.md','README-v3.2.md',
                  'ATLAX-TESTS.txt','atlax-multi-source.tar.gz','__main__.py'):
         (d/name).write_bytes(z.read(name))
     if sys.argv[1:]==['build']:
