@@ -7,7 +7,7 @@ target=Path('bestvpn.tunnels-v4.0-beta.zip')
 with zipfile.ZipFile(target.with_suffix('.tmp'),'w',zipfile.ZIP_DEFLATED) as z:
     for name in ('__main__.py','install.sh','bestvpn.tunnels','tcp-pilot.py','tlswrapper.py',
                  'tlswrapper-v4.1.1.bundle','atlax-multi.bundle','README.md','README-v3.2.md',
-                 'ATLAX-TESTS.txt','atlax-multi-source.tar.gz','reverse.py','tap.py','fou.py','build-offline.py'):
+                 'ATLAX-TESTS.txt','atlax-multi-source.tar.gz','reverse.py','tap.py','fou.py','sstp.py','build-offline.py'):
         z.write(name)
     sums=[]
     tap=runpy.run_path('tap.py')

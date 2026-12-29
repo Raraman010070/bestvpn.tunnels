@@ -1,8 +1,8 @@
-# bestvpn.tunnels · v4.2.0 beta
+# bestvpn.tunnels · v4.3.0 beta
 
 Telegram ID : [https://t.me/raman_cv](https://t.me/raman_cv)
 
-After a successful installation, all nine tunnel options return directly to the main
+After a successful installation, all ten tunnel options return directly to the main
 menu with a confirmation message. No extra Enter or Back is required.
 
 The main menu refreshes the active tunnel and exit IPv4 on each redraw.
@@ -10,15 +10,16 @@ It checks locally managed systemd services and their established TCP links.
 No SSH login is required for this view. This is a socket snapshot, not an
 end-to-end application test. Removing the last pair clears the displayed peer.
 
-Eight TCP tunnel managers and one FOU/IPIP option. Run all nine installers on the
+Nine TCP tunnel managers and one FOU/IPIP option. Run all ten installers on the
 **Iran entry server**, not the exit server. The exit needs SSH access from Iran
 during installation and paired management, with a verified host key.
 
 | Menu | Tunnel | Install on | Data-link initiator |
 | --- | --- | --- | --- |
-| 1 (red) | TCP Pilot 2.3-beta | Iran | Iran → exit |
-| 2 (green) | TLSWrapper 4.1.1 Multi-link | Iran | Iran → exit |
-| 3 (blue) | Atlax Multi-Link Reverse 0.2-beta | Iran | Exit → Iran |
+| 1 | Personal FOU + IPIP (UDP) | Iran | Both |
+| 2 (red) | TCP Pilot 2.3-beta | Iran | Iran → exit |
+| 3 (green) | TLSWrapper 4.1.1 Multi-link | Iran | Iran → exit |
+| 4 (blue) | Atlax Multi-Link Reverse 0.2-beta | Iran | Exit → Iran |
 
 Enable the relevant TCP inbounds in Xray on the exit first. The user-facing
 port number must be identical on Iran and Xray. The separate inter-server port
@@ -34,34 +35,34 @@ The entry TCP check uses SO_REUSEADDR for reusable closing connections.
 An active listener still blocks installation. If the kernel still rejects
 the bind, the check shows local socket states before any SSH attempt.
 
-## Option 8 — toggle ping
+## Option 9 — toggle ping
 
-Select 8 to toggle local IPv4 ICMP echo replies. The label switches between
-“closing ping” and “enable ping”. Select 8 again to reverse the change. There is no extra Enter prompt between choices.
+Select 9 to toggle local IPv4 ICMP echo replies. The label switches between
+“closing ping” and “enable ping”. Select 9 again to reverse the change. There is no extra Enter prompt between choices.
 The menu shows the current reply status. This can affect ping-based monitoring.
 It does not change IPv6, the exit host, or persistent configuration. Restore
 IPv4 replies with `sysctl -w net.ipv4.icmp_echo_ignore_all=0`.
 
-## Options 4–7
+## Options 5–8
 
 | Menu | Engine | Transport | Default link TCP |
 | --- | --- | --- | --- |
-| 4 | Molehill 1.0.0 | Noise control, TCP pool of 8 | 45171 |
-| 5 | FRP 0.72.1 | TCP + TLS, token | 7000 |
-| 6 | Chisel 1.13.1 | SSH over WebSocket, pinned fingerprint | 7000 |
-| 7 | GOST 3.3.3 | 64 reverse TCP links, authenticated Relay + TLS | 7001 |
+| 5 | Molehill 1.0.0 | Noise control, TCP pool of 8 | 45171 |
+| 6 | FRP 0.72.1 | TCP + TLS, token | 7000 |
+| 7 | Chisel 1.13.1 | SSH over WebSocket, pinned fingerprint | 7000 |
+| 8 | GOST 3.3.3 | 64 reverse TCP links, authenticated Relay + TLS | 7001 |
 
 Run on Iran. The exit initiates all four links. Requires **Linux amd64**, root,
 systemd, useradd, OpenSSL, Python 3.10+ and ssh on the entry, SSH root access
 to a trusted exit with Python 3.10+ and systemd. The manager uses the exit as
 a trusted software source when local archives are absent. Verify its SSH host
 key before entering credentials. SSH may prompt more than once.
-Each engine manages one pair. Options 4–6 take one public TCP port (1024–65535). Select a free
+Each engine manages one pair. Options 5–7 take one public TCP port (1024–65535). Select a free
 link port for each pair. Restrict link ingress to the exit IP, especially for
 GOST whose authenticated relay allows binding. Open the public TCP port for
 users and limit public access to the exit inbound separately.
 
-Choose 4–7, then 1. Enter both IPv4 addresses, the Xray TCP port, a link
+Choose 5–8, then 1. Enter both IPv4 addresses, the Xray TCP port, a link
 port, and the SSH port. Confirm with INSTALL. The exit must already accept
 TCP on 127.0.0.1 at the requested user port. Test the actual Xray profile
 against the entry IP. A listening port alone does not prove end-to-end traffic.
@@ -82,7 +83,7 @@ No automatic fallback to an unverified SSH host key is used.
 
 ### GOST 64-link mode
 
-Option 7 accepts one port or up to 64 distinct comma-separated TCP ports
+Option 8 accepts one port or up to 64 distinct comma-separated TCP ports
 (1024–65535), e.g. `41680,42760`. Ranges are unsupported. Each entry port
 maps to the same port on exit loopback. Start every matching inbound first.
 The installer divides 64 reverse TLS links evenly among ports, with any
@@ -96,11 +97,11 @@ Status shows how many loopback listeners the entry engine owns. Installation
 waits for all 64 and all public listeners. Test with your Xray profile as well.
 Updating the menu preserves existing pairs. To migrate, record
 the addresses and ports, schedule downtime, remove the old pair with option
-7 → 7 and install with 7 → 1. This regenerates credentials and certificates.
+8 → 7 and install with 8 → 1. This regenerates credentials and certificates.
 
-### 9 · OpenVPN TAP multi-port (Ubuntu 24.04 amd64)
+### 10 · OpenVPN TAP multi-port (Ubuntu 24.04 amd64)
 
-Option 8 remains the local ping toggle. For 9, run 1 on Iran and enter a
+Option 9 remains the local ping toggle. For 10, run 1 on Iran and enter a
 comma-separated list such as `41680,42760,59893`. Each port uses the same eight
 TCP links and forwards to the identical exit port. More than eight ports work.
 HAProxy runs independent round-robin health checks per port and link.
@@ -120,7 +121,7 @@ Option 2 checks every port. Use 7 to remove a managed pair before changing
 ports. Removing the pair leaves the current kernel BBR setting in place.
 Standalone trial units are not overwritten. Check system logs with 6.
 
-### 10 · Personal FOU / IPIP
+### 1 · Personal FOU / IPIP
 
 Adapted from [personal-fou-tunnel](https://github.com/Raraman010070/personal-fou-tunnel).
 Run on Iran. This paired version manages one FOU interface per host, independent
@@ -137,13 +138,31 @@ Removal deletes owned rules and interfaces, leaving host-wide forwarding
 unchanged for other services. An active interface alone does not verify
 reachability. Use Status to probe the exit ports.
 
+### 11 · SSTP Multi-Link (Ubuntu 24.04 amd64)
+
+Select 11 then 1 on Iran. Enter one or more matching Xray TCP ports separated
+by commas. Xray must listen on all required exit addresses. Permit TCP
+27441–27448 (or the chosen eight consecutive ports) from Iran at the exit.
+Reserve 10.97.1.1/2 through 10.97.8.1/2 for PPP. Both hosts need /dev/ppp.
+The exit requires Internet access even with the manager ZIP. It installs build
+dependencies via APT, builds pinned accel-ppp 1.15.0 and sends Ubuntu client
+packages over SSH. Iran needs a working dpkg/apt base but no Internet download.
+The self-signed exit certificate is trusted via the verified SSH session.
+Eight TLS connections carry PPP. HAProxy shares a 20,000 connection cap across
+all ports and checks each backend. This is a software limit, not a capacity test.
+Monitor RAM and throughput before increasing traffic. Inspect the certificate
+before its five-year expiry and reinstall the pair for renewal.
+Existing standalone test units are never adopted or overwritten. Removal
+deletes managed SSTP files locally first and prompts for matching exit cleanup.
+System packages remain installed. BBR settings are preserved.
+
 ### ZIP variants
 
-* The manager ZIP includes the original three bundles. Options 4–7 fetch their
+* The manager ZIP includes the original three bundles. Options 5–8 fetch their
   selected release once per install on the exit using official release digests.
   No GitHub access is needed from Iran. Launch with the actual manager ZIP name.
-* For zero downloads on both servers, run
-  `python3 -I bestvpn.tunnels-v4.2.0-manager.zip build` on a connected Linux host
+* For options 1–10 without downloads on either server, run
+  `python3 -I bestvpn.tunnels-v4.3.0-manager.zip build` on a connected Linux host
   or run `python3 -I build-offline.py` from this checkout. Transfer the resulting
   `bestvpn.tunnels-v4.0-beta.zip` to Iran. Check its SHA256 over a trusted channel.
   The Offline package workflow also builds this ZIP and runs loopback tests.
@@ -157,7 +176,7 @@ reachability. Use Status to probe the exit ports.
 ## Installation
 
 Linux with systemd, Python 3.10+, OpenSSH client on Iran and server on exit,
-and OpenSSL. Run as root. The full offline package includes its tunnel binaries;
+and OpenSSL. Run as root. The ZIP includes binaries for options 1–10 where needed;
 no apt or unzip installation is performed by the launcher. TLSWrapper retains
 its existing platform requirements; Atlax includes Linux amd64 and arm64.
 
@@ -179,11 +198,11 @@ For subsequent management:
 bestvpn.tunnels
 ```
 
-* New Atlax pair: select 3, then 1, enter Iran and exit IPv4 addresses,
+* New Atlax pair: select 4, then 1, enter Iran and exit IPv4 addresses,
   the same TCP user ports (comma-separated or ranges), SSH port and reverse
   link TCP port (default 24685). Confirm. Enter SSH credentials only in the
   terminal after verifying the SSH host key.
-* Existing recognized Atlax 0.1 installation: choose 3, then 5
+* Existing recognized Atlax 0.1 installation: choose 4, then 5
   (`Upgrade / Auto capacity`). This keeps the addresses, user ports and
   certificates and updates both endpoints. **Run during a maintenance
   window. Both services restart and current connections close.** If the
@@ -196,11 +215,11 @@ bestvpn.tunnels
   active streams. Uninstall removes recognized Atlax services, executable,
   configuration and keys, keeps Xray and the other tunnels untouched, and
   leaves firewall rules/account for administrator review.
-* TCP Pilot: select 1 for installation, upgrade or management. The bundled
+* TCP Pilot: select 2 for installation, upgrade or management. The bundled
   2.3-beta uses internal parallel workers on multi-core machines, automatic
   connection budgeting and up to five streams per TLS link. It is an
   experimental version; choose a lower stream width if necessary.
-* TLSWrapper: select 2 for installation and management. Existing known
+* TLSWrapper: select 3 for installation and management. Existing known
   single-link installations can switch to multi-link under option 9.
   Option 10 switches back to single-link. See the retained v3.2 documentation.
 

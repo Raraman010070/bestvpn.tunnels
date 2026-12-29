@@ -86,7 +86,7 @@ class Dashboard(unittest.TestCase):
                     args+=['8443','','','y']
                 else:
                     args+=['8443','','','INSTALL']
-                answers=[str(n),'1',*args,'0']
+                answers=[str(n+1),'1',*args,'0']
                 out=io.StringIO()
                 module=engine if n==2 else vars(reverse)
                 def digest(path):

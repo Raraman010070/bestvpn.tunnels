@@ -615,7 +615,17 @@ def fou_menu():
         raise RuntimeError('Unexpected FOU manager revision')
     return runpy.run_path(str(path))['menu'](ask_entry)
 
+SSTP_HASH='b522e8c3beabefea6d181e8fce74acadb5fabf14abeb4208f0c07f2aa512091a'
+def sstp_menu():
+    path=library()/(SSTP_HASH+'.py')
+    if digest(path)!=SSTP_HASH:
+        raise RuntimeError('Unexpected SSTP manager revision')
+    return runpy.run_path(str(path))['menu'](ask_entry)
+
+# Keep internal engine IDs stable for existing records and archive lookup.
+MENU_IDS={1:10,2:1,3:2,4:3,5:4,6:5,7:6,8:7,10:9,11:11}
 TUNNELS = {
+    11: ('SSTP Multi-Link 8 TCP / 20K','[RUN ON IRAN]',sstp_menu),
     10: ('Personal FOU + IPIP','[UDP LINK / RUN ON IRAN]',fou_menu),
     9: ('OpenVPN TAP 8-Link Multi-Port','[RUN ON IRAN]',tap_menu),
     4: ('Molehill Reverse TCP', '[RUN ON IRAN]', lambda: reverse_menu(4)),
@@ -664,6 +674,17 @@ def managed_links(root=Path('/')):
     for folder in (root/'opt').glob('tw-trial-*'):
         if re.fullmatch(r'tw-trial-[0-9]+',folder.name):
             sources.append((2,folder.name,folder/'private/owner'))
+    sstp=etc/'bvpn-sstp/pair.json'
+    if sstp.is_file() and not sstp.is_symlink():
+        try:
+            record=json.loads(sstp.read_text())
+            if not record['server']:
+                cfg=record['pair']
+                peer=str(ipaddress.IPv4Address(cfg['de']))
+                for i in range(8):
+                    yield 11,f'bvpn-sstp@{i+1}',peer,int(cfg['link'])+i
+        except (OSError,ValueError,TypeError,KeyError):
+            yield 11,'bvpn-sstp',None,None
     pair=etc/'bvpn-tap/pair.json'
     if pair.is_file() and not pair.is_symlink():
         try:
@@ -704,7 +725,7 @@ def managed_links(root=Path('/')):
 def link_pids():
     out=sp.check_output(['systemctl','list-units','--type=service','--state=running',
                          '--no-legend','--plain','--no-pager','tcp-pilot.service',
-                         'tw-trial-*.service','atlax-multi.service','bestvpn-*-entry.service','bvpn-tap@*.service'],
+                         'tw-trial-*.service','atlax-multi.service','bestvpn-*-entry.service','bvpn-tap@*.service','bvpn-sstp@*.service'],
                         text=True,timeout=3,stderr=sp.DEVNULL)
     units=[line.split()[0] for line in out.splitlines() if line.strip()]
     if not units:
@@ -753,7 +774,7 @@ def established_links(records,owners):
         for pid in re.findall(r'pid=(\d+)',proc):
             matches.add((int(pid),peer,local_port,remote_port))
     return {u for n,u,peer,link in records for pid,addr,src,dst in matches
-            if pid in owners.get(u,()) and peer==addr and link==(dst if n<=2 or n==9 else src)}
+            if pid in owners.get(u,()) and peer==addr and link==(dst if n<=2 or n in (9,11) else src)}
 
 
 def show_links():
@@ -803,18 +824,18 @@ def main():
         raise RuntimeError('Run as root on the entry host.')
     while True:
         ENTRY_IP=detect_entry()
-        heading('v4.2.0 beta   /   Tunnels')
+        heading('v4.3.0 beta   /   Tunnels')
         print('  Iran IPv4:',ENTRY_IP or 'enter manually (no unique public address detected)')
         show_links()
         print('  Install the offline package on the IRAN host for all options.')
-        for n,(name,note,_) in sorted(TUNNELS.items()):
-            if n>=9: continue
-            option(n,name,note,{1:91,2:92,3:94,4:93,5:95,6:96,7:97}[n])
-        status = ping_status()
-        label = {'enabled':'closing ping', 'disabled':'enable ping'}.get(status,'toggle ping')
-        option(8,label,f'[LOCAL IPv4 replies: {status}]',93)
-        option(9,*TUNNELS[9][:2],92)
-        option(10,*TUNNELS[10][:2],94)
+        for slot in range(1,12):
+            if slot==9:
+                status=ping_status()
+                label={'enabled':'closing ping','disabled':'enable ping'}.get(status,'toggle ping')
+                option(slot,label,f'[LOCAL IPv4 replies: {status}]',93)
+            else:
+                n=MENU_IDS[slot]
+                option(slot,*TUNNELS[n][:2],{1:91,2:92,3:94,4:93,5:95,6:96,7:97,9:92,10:94,11:96}[n])
         option(0,'Exit','')
         if notice:
             print(notice)
@@ -822,14 +843,14 @@ def main():
         selected = ask('Choice')
         if selected == '0':
             return
-        if selected == '8':
+        if selected == '9':
             notice = toggle_ping()
             continue
-        if not selected.isdecimal() or int(selected) not in TUNNELS:
+        if not selected.isdecimal() or int(selected) not in MENU_IDS:
             print('Unknown choice.')
             continue
         try:
-            name,_,open_menu = TUNNELS[int(selected)]
+            name,_,open_menu = TUNNELS[MENU_IDS[int(selected)]]
             if open_menu():
                 notice = f'SUCCESS: {name} installed. Test your Xray profile.'
         except (ValueError, RuntimeError, OSError, sp.SubprocessError) as exc:

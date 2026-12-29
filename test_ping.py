@@ -17,14 +17,14 @@ class PingMenu(unittest.TestCase):
             f.write_text('0\n')
             self.assertIn('closing ping',self.exercise(f,['0']))
             self.assertEqual(f.read_text(),'0\n')
-            result=self.exercise(f,['8','','8','','0'])
+            result=self.exercise(f,['9','','9','','0'])
             self.assertIn('replies: enabled',result)
             self.assertIn('replies: disabled',result)
             self.assertIn('enable ping',result)
             self.assertEqual(f.read_text(),'0\n')
-            self.exercise(f,['8','','0'])
+            self.exercise(f,['9','','0'])
             self.assertEqual(f.read_text(),'1\n')
-            self.exercise(f,['8','','0'])
+            self.exercise(f,['9','','0'])
             self.assertEqual(f.read_text(),'0\n')
 
     def test_consecutive_choices(self):
@@ -32,7 +32,7 @@ class PingMenu(unittest.TestCase):
             with tempfile.TemporaryDirectory() as d:
                 f=Path(d)/'setting'
                 f.write_text(start)
-                result=self.exercise(f,['8','8','0'])
+                result=self.exercise(f,['9','9','0'])
                 self.assertEqual(f.read_text().strip(),start)
                 for value in ('0','1'):
                     self.assertEqual(result.count('icmp_echo_ignore_all='+value),1)
@@ -41,9 +41,9 @@ class PingMenu(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             f=Path(d)/'setting'
             f.write_text('other')
-            self.assertIn('FAILED:',self.exercise(f,['8','','0']))
+            self.assertIn('FAILED:',self.exercise(f,['9','','0']))
             self.assertEqual(f.read_text(),'other')
 
     def test_error(self):
         with tempfile.TemporaryDirectory() as d:
-            self.assertIn('FAILED:',self.exercise(Path(d),['8','','0']))
+            self.assertIn('FAILED:',self.exercise(Path(d),['9','','0']))
