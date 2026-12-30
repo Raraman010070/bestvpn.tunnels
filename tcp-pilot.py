@@ -682,7 +682,7 @@ class Pilot:
 
     async def connect(self):
         r, w = await a.open_connection(self.cfg['de'], self.cfg['link'],
-                                       local_addr=(self.cfg['ir'], 0),
+                                       local_addr=(self.cfg.get('local_ir',self.cfg['ir']), 0),
                                        ssl=self.ctx, server_hostname=DNS, ssl_handshake_timeout=5)
         try:
             self.check_peer(w)
@@ -894,7 +894,7 @@ class Pilot:
             try:
                 for p in sorted(desired - self.listeners.keys()):
                     new[p] = await a.start_server(
-                        self.accept, self.cfg['de' if self.server else 'ir'], p, backlog=256,
+                        self.accept, (self.cfg['de'] if self.server else self.cfg.get('local_ir',self.cfg['ir'])), p, backlog=256,
                         start_serving=False, **kw)
                 for listener in new.values():
                     await listener.start_serving()
@@ -1002,7 +1002,7 @@ class Child:
             # Owned by the parent until dispatch. The real local port is read
             # from the accepted descriptor. Bytes can never select a target.
             ip,port=s.getsockname()
-            if ip!=self.pilot.cfg['ir'] or port==self.pilot.cfg['link']:
+            if ip!=self.pilot.cfg.get('local_ir',self.pilot.cfg['ir']) or port==self.pilot.cfg['link']:
                 raise ValueError('bad descriptor')
             self.pilot.ports.add(port)
             s.setblocking(False)
@@ -1217,7 +1217,7 @@ class Parent:
                     new[port]=sock
                     sock.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
                     sock.setblocking(False)
-                    sock.bind((self.cfg['ir'],port))
+                    sock.bind((self.cfg.get('local_ir',self.cfg['ir']),port))
                     sock.listen(512)
                     if self.slots:
                         a.get_running_loop().add_reader(sock,self.accept,sock)
@@ -1483,7 +1483,7 @@ def check_targets(ports):
 
 def preflight(cfg):
     remote = cfg['role'] == 'exit'
-    check_host(cfg['de'] if remote else cfg['ir'])
+    check_host(cfg['de'] if remote else cfg.get('local_ir',cfg['ir']))
     validated(cfg['ports'], cfg['link'])
     if any(p.exists() or p.is_symlink() for p in (UNIT, BASE)):
         raise RuntimeError('Existing TCP Pilot found. Use the installed relay to manage it.')
@@ -1494,7 +1494,7 @@ def preflight(cfg):
         raise RuntimeError('A service with this name exists, refusing to replace it')
     if remote:
         check_targets(cfg['ports'])
-    check_bind(cfg['de'] if remote else cfg['ir'], [cfg['link']] if remote else cfg['ports'])
+    check_bind(cfg['de'] if remote else cfg.get('local_ir',cfg['ir']), [cfg['link']] if remote else cfg['ports'])
 
 def setup(cfg, source):
     BASE.mkdir(mode=0o700)
@@ -1857,7 +1857,25 @@ def finish(proc):
         proc.stdout.close()
     return code
 
+def local_entry(public,exit_ip):
+    """Keep the advertised address separate from the local socket address."""
+    import ipaddress, json, subprocess
+    public=str(ipaddress.IPv4Address(public))
+    exit_ip=str(ipaddress.IPv4Address(exit_ip))
+    def query(*args):
+        return json.loads(subprocess.check_output(['ip','-j','-4',*args],timeout=4,text=True))
+    ips={a.get('local') for d in query('addr','show','up') for a in d.get('addr_info',[])}
+    if public in ips:
+        return public
+    rows=query('route','get',exit_ip)
+    src=(rows[0].get('prefsrc') or rows[0].get('src')) if rows else None
+    private=('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16','100.64.0.0/10')
+    if not src or src not in ips or not any(ipaddress.IPv4Address(src) in ipaddress.ip_network(net) for net in private) or not ipaddress.IPv4Address(public).is_global:
+        raise ValueError(f'{public} is not a local IPv4. Check the Iran address and route to {exit_ip}.')
+    return src
+
 def install(cfg, source):
+    cfg['local_ir']=local_entry(cfg['ir'],cfg['de'])
     preflight(cfg)
     cfg['pair'] = os.urandom(16).hex()
     public = setup(cfg, source)
@@ -1910,7 +1928,7 @@ def change(cfg, action, requested, source, ssh_port):
         after = before
     ports = validated(sorted(after), cfg['link'])
     added = sorted(after - before)
-    check_bind(cfg['ir'], added)
+    check_bind(cfg.get('local_ir',cfg['ir']), added)
     request = dict(cfg, ports=ports, previous=cfg['ports'], ssh_port=ssh_port,
                    action='sync' if action=='sync' else 'change')
     proc = remote(request, source)

@@ -8,22 +8,22 @@ main() {
         return 1
     fi
     local name=bestvpn.tunnels
-    local steady_hash=e99d8f8eadc45da211d1d054142db0e96c78b9271d0551ed682392f7840acead
-    local xhttp_hash=ff68b107265dbe31333b65002342d13bc9e53d34e673fc579586e9cc41c532e9
-    local orbien_hash=8a3d0e76478c26a7bff1d3d4b489cb2ffebf5c51cdc16540641854c575c83eed
-    local nps_hash=731302b0a2f653bf58d63b7dec2ecff0c51b54b46dc2801539e8ba689a83fabf
-    local realm_hash=69cba7094788ed3c04ca8d4578637c4ee0d074537f60cfb64f50e300035658fe
-    local sstp_hash=94acd011f866579888ed994dd2bdb81bf51ba86f1bdb6aad5e30030aaefe56ee
-    local fou_hash=46a5de64717611a8d572866fc5fb677fda2548cd8928e50317a4e8c0548ff6ca
-    local tap_hash=d63f06c7e61ea767c5edac45c6655b5684398affce65926ac0d2cb5c7679ebfb
-    local reverse_hash=ae96b2142328d3c48f7e9689317e5aea560558ac71130d4e9d6224488514f42b
-    local script_hash=76ebba090a20acbd632172f8a554ab50858ac1b96d83d6a2371cf519dd418e93
-    local pilot_hash=90084870fdb80716815b94e97a8d28db533c61a159e534507d8f1f9464f9e7d4
-    local tw_hash=43a760564bef136376a726b4cc9cc79938b129cee1f3c08ced459784979ed48c
+    local steady_hash=d035e3df94c9500af243a8feff2ca111e768701ca1183263cc443938ff9a8785
+    local xhttp_hash=cc6802f9c968a3c91acc1e81f4247032a5af83ce96c19d374fac5a455920cf7a
+    local orbien_hash=30bc2c889e1dd019e683c847f960a2f580b859fee51d477aefc115b713ab4aa5
+    local nps_hash=4fe5a9ada4e42542de8457298b0f026f8f1478f4ff5f94810786ab3eb447bc7c
+    local realm_hash=ea88c960cd85b2b891d268841af5f322b33448a782eacf1fa695f870b29708d7
+    local sstp_hash=3cc3c6732b7197bcba74046a8b44b55de68eb9e6b4c3c7b6b4317830c9886112
+    local fou_hash=6580a606648095d216a3683fc85a76c9b8944ee30ddfcd53095546ce19736cc8
+    local tap_hash=dae154207e7694bb91d5559779ccd242afb1c5fe06fc75364d702aacde17c6fb
+    local reverse_hash=7e2b4078a99c22d5e93fc1563f7a0d362ea2a75d3279806920e82e83ea1abf33
+    local script_hash=b99dcfd9219ea30f3b65d13d68c2244b2de8d4a9e5bf019ad3fa0a226fe58cb7
+    local pilot_hash=301fb426ea185e00260f0c65708c22636a4ed823b3ca6b341957d81e04004256
+    local tw_hash=e93df260caf8af7506110cc5b17917b3943e7aaeeb8c2bc630a0d53eee220df3
     local package_hash=4e2886c6a30530a958290d00b13f18abf8fc8af977a65d3a341bae79a56ae7fc
     local bundle=tlswrapper-v4.1.1.bundle
     local atlax_bundle=atlax-multi.bundle
-    local atlax_hash=d98849c448ce8e361c941af034e491ef4c35c0158f9df2aec28b83b4525fc1da
+    local atlax_hash=c6559e6cf13ee30b08628c5593c891d4b566cd3a6aa4facc278a171944dbe2db
     local prefix=/usr/local
     local bin="$prefix/bin/$name" lib="$prefix/lib/$name"
     local here='' f tool
@@ -109,7 +109,7 @@ main() {
     install -m 755 "$tmp/$name" "$stage"
     mv -fT -- "$stage" "$bin"
     stage=''
-    echo "bestvpn.tunnels v4.10.0 beta installed. Open with: $name"
+    echo "bestvpn.tunnels v4.10.1 beta installed. Open with: $name"
     echo "Services only change after selecting an operation." 
     case "${1:-}" in
         --no-menu) return 0 ;;

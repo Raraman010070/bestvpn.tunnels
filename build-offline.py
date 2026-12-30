@@ -3,7 +3,7 @@ import os, sys, zipfile, runpy, hashlib, subprocess
 from pathlib import Path
 os.chdir(Path(__file__).resolve().parent)
 mod=runpy.run_path('reverse.py')
-target=Path('bestvpn.tunnels-v4.10.0-offline.zip')
+target=Path('bestvpn.tunnels-v4.10.1-offline.zip')
 with zipfile.ZipFile(target.with_suffix('.tmp'),'w',zipfile.ZIP_DEFLATED) as z:
     for name in ('__main__.py','install.sh','bestvpn.tunnels','tcp-pilot.py','tlswrapper.py',
                  'tlswrapper-v4.1.1.bundle','atlax-multi.bundle','README.md','README-v3.2.md',

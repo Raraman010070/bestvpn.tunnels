@@ -49,7 +49,7 @@ defaults
 def worker(c):
     args=[]
     for p,l in zip(c['ports'],links(c)):
-        args.append([str(ROOT/'steady'),'-bind-address',c['ir'],'-bind-port',str(p),'-dsthost',c['de'],'-dstport',str(l),'-cafile',str(ROOT/'server.crt'),'-tls-servername',NAME,'-verify-servername',NAME,'-pool-size','16','-dialers','8','-ttl','90s','-timeout','8s','-backoff','2s','-verbosity','30'])
+        args.append([str(ROOT/'steady'),'-bind-address',c.get('local_ir',c['ir']),'-bind-port',str(p),'-dsthost',c['de'],'-dstport',str(l),'-cafile',str(ROOT/'server.crt'),'-tls-servername',NAME,'-verify-servername',NAME,'-pool-size','16','-dialers','8','-ttl','90s','-timeout','8s','-backoff','2s','-verbosity','30'])
     return """import os,time,subprocess
 d=os.environ['CREDENTIALS_DIRECTORY']
 procs=[]
@@ -102,7 +102,7 @@ def preflight(c,ex):
         with socket.socket() as sock:
             sock.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
             try:
-                sock.bind((c['de' if ex else 'ir'],p))
+                sock.bind(((c['de'] if ex else c.get('local_ir',c['ir'])),p))
                 sock.listen(1)
             except OSError as err: raise ValueError(f'Cannot bind TCP {p}: {err}')
     if ex:
@@ -111,7 +111,7 @@ def preflight(c,ex):
             except OSError as err:raise ValueError(f'Exit Xray 127.0.0.1:{p} failed: {err}')
     else:
         routes=json.loads(sp.check_output(['ip','-j','route','get',c['de']]))
-        check(routes[0].get('prefsrc')==c['ir'],'Select the routed Iran source IP for Steady-Tun')
+        check(routes[0].get('prefsrc')==c.get('local_ir',c['ir']),'Select the routed Iran source IP for Steady-Tun')
         for name,digest in DEBS.items():
             check(hashlib.sha256((ARCH/name).read_bytes()).hexdigest()==digest,'Invalid archive '+name)
 def certificate(d,ex):
@@ -189,7 +189,7 @@ def install(c,ex,ca=None):
                 time.sleep(.2)
         status=sp.check_output(['ss','-Hlntp'],text=True)
         for p in (links(c) if ex else c['ports']):
-            addr=c['de' if ex else 'ir']+':'+str(p)
+            addr=(c['de'] if ex else c.get('local_ir',c['ir']))+':'+str(p)
             check(any(line.split()[3]==addr and any('pid='+x+',' in line for x in pids) for line in status.splitlines()),'Listener missing '+addr)
         return ca
     except BaseException:
@@ -205,7 +205,7 @@ def act(c,ex,op):
 def remote(c,op,files=None):
     validate(c)
     loader="import sys,json; s,c,op,files=json.load(sys.stdin); ns={'__name__':'peer'};exec(s,ns);ns['peer'](c,op,files)"
-    proc=sp.run(['ssh','-4','-T','-b',c['ir'],'-p',str(c['ssh']),'-o','ConnectTimeout=12','-o','ServerAliveInterval=12','-o','ServerAliveCountMax=3','-o','ForwardAgent=no','-o','ClearAllForwardings=yes','-o','StrictHostKeyChecking=ask','root@'+c['de'],'python3 -I -c '+shlex.quote(loader)],input=json.dumps([Path(__file__).read_text(),c,op,files]),text=True,stdout=sp.PIPE,timeout=300)
+    proc=sp.run(['ssh','-4','-T','-b',c.get('local_ir',c['ir']),'-p',str(c['ssh']),'-o','ConnectTimeout=12','-o','ServerAliveInterval=12','-o','ServerAliveCountMax=3','-o','ForwardAgent=no','-o','ClearAllForwardings=yes','-o','StrictHostKeyChecking=ask','root@'+c['de'],'python3 -I -c '+shlex.quote(loader)],input=json.dumps([Path(__file__).read_text(),c,op,files]),text=True,stdout=sp.PIPE,timeout=300)
     check(proc.returncode==0,'SSH or exit action failed. Check exit status.')
     return proc.stdout
 def peer(c,op,files):
@@ -217,10 +217,11 @@ def probe(c,ca,d=ROOT):
     ctx.load_cert_chain(d/"client.crt",d/"client.key")
     ctx.load_verify_locations(cadata=ca)
     for p,l in zip(c['ports'],links(c)):
-        with socket.create_connection((c['de'],l),6,source_address=(c['ir'],0)) as conn:
+        with socket.create_connection((c['de'],l),6,source_address=(c.get('local_ir',c['ir']),0)) as conn:
             with ctx.wrap_socket(conn,server_hostname=NAME) as secure:print(p,'TLS verified',secure.version())
 def setup(entry):
     c=dict(ir=entry(),de=input('Exit IPv4 > ').strip(),ports=[int(x.strip()) for x in input('User TCP port(s), comma separated > ').replace('،',',').split(',')],link=int(input('First exit TCP port [27463] > ') or 27463),ssh=int(input('Exit SSH port [22] > ') or 22),id=secrets.token_hex(16))
+    if hasattr(entry,'resolve'):entry.resolve(c)
     preflight(c,False)
     print(c['ir'],'->',c['de'],'user ports',c['ports'],'exit TCP',c['link'],'through',links(c).stop-1)
     print('Offline Steady-Tun 1.5.0. Enable BBR on both. 16 ready mTLS sessions per port.')

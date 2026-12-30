@@ -627,11 +627,28 @@ def run_pool(configuration,exe,run_dir):
     aio.run(pool.run())
 
 
+def local_entry(public,exit_ip):
+    """Keep the advertised address separate from the local socket address."""
+    import ipaddress, json, subprocess
+    public=str(ipaddress.IPv4Address(public))
+    exit_ip=str(ipaddress.IPv4Address(exit_ip))
+    def query(*args):
+        return json.loads(subprocess.check_output(['ip','-j','-4',*args],timeout=4,text=True))
+    ips={a.get('local') for d in query('addr','show','up') for a in d.get('addr_info',[])}
+    if public in ips:
+        return public
+    rows=query('route','get',exit_ip)
+    src=(rows[0].get('prefsrc') or rows[0].get('src')) if rows else None
+    private=('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16','100.64.0.0/10')
+    if not src or src not in ips or not any(ipaddress.IPv4Address(src) in ipaddress.ip_network(net) for net in private) or not ipaddress.IPv4Address(public).is_global:
+        raise ValueError(f'{public} is not a local IPv4. Check the Iran address and route to {exit_ip}.')
+    return src
+
 class Host:
     def __init__(self,role):
         self.role=role
         self.is_entry=role=='entry'
-        self.ip=IR if self.is_entry else DE
+        self.ip=local_entry(IR,DE) if self.is_entry else DE
         self.root=ROOT
         self.unit=UNIT
         self.dir=self.root/'private'
@@ -721,7 +738,7 @@ class Host:
                     port=s.getsockname()[1]
             else:
                 port=USER_PORT
-            addr=endpoint(LO if trial else IR,port)
+            addr=endpoint(LO if trial else self.ip,port)
             obj=dict(port=port)
         else:
             if trial:
@@ -785,7 +802,7 @@ class Host:
             check_backend()
         cfg=json.loads((self.dir/'config.json').read_text())
         if self.is_entry:
-            require(cfg['listen']==endpoint(IR,USER_PORT) and cfg['mux_connect']==endpoint(DE,LINK),
+            require(cfg['listen']==endpoint(self.ip,USER_PORT) and cfg['mux_connect']==endpoint(DE,LINK),
                     'Entry endpoint changed. No update.')
         else:
             require(cfg['mux_listen']==endpoint(DE,LINK) and cfg['connect']==endpoint(LO,USER_PORT),
@@ -800,7 +817,7 @@ class Host:
         require(self.before is None and not self.created,'Already in progress')
         old=json.loads((self.dir/'config.json').read_text())
         sslpart=old['tls']
-        address=endpoint(IR if self.is_entry else LO,USER_PORT)
+        address=endpoint(self.ip if self.is_entry else LO,USER_PORT)
         obj=config(self.role,sslpart['key'],sslpart['cert'],sslpart['authcerts'][0],plan,address)
         targets=[self.unit,self.dir/'unit.sha',self.dir/'config.json']
         if self.is_entry:
@@ -1083,7 +1100,7 @@ def prove_backend(local,other):
         if local.count('dport',LINK):
             time.sleep(.4)
             try:
-                with socket.create_connection((IR,USER_PORT),2):
+                with socket.create_connection((local.ip,USER_PORT),2):
                     if other.request('observed'):
                         return
             except (ConnectionRefusedError,ConnectionResetError):

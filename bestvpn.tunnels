@@ -13,9 +13,9 @@ import sys
 import time
 
 NAME = 'bestvpn.tunnels'
-HASH = '90084870fdb80716815b94e97a8d28db533c61a159e534507d8f1f9464f9e7d4'
-ATLAX_HASH = 'd98849c448ce8e361c941af034e491ef4c35c0158f9df2aec28b83b4525fc1da'
-TW_HASH = '43a760564bef136376a726b4cc9cc79938b129cee1f3c08ced459784979ed48c'
+HASH = '301fb426ea185e00260f0c65708c22636a4ed823b3ca6b341957d81e04004256'
+ATLAX_HASH = 'c6559e6cf13ee30b08628c5593c891d4b566cd3a6aa4facc278a171944dbe2db'
+TW_HASH = 'e93df260caf8af7506110cc5b17917b3943e7aaeeb8c2bc630a0d53eee220df3'
 PILOT = Path('/etc/tcp-pilot/relay.py')
 PYTHON = '/usr/bin/python3'
 ACTIONS = ('start', 'stop', 'restart')
@@ -29,7 +29,7 @@ def digest(path):
 
 
 def engine(path):
-    if digest(path) != HASH:
+    if digest(path) not in (HASH,'90084870fdb80716815b94e97a8d28db533c61a159e534507d8f1f9464f9e7d4'):
         raise RuntimeError('Unexpected TCP Pilot revision. No service changes.')
     return runpy.run_path(str(path))
 
@@ -39,7 +39,7 @@ def check_pair(p, request, role):
     if not cfg or cfg.get('role') != role or any(
             cfg.get(key) != request[key] for key in ('ir', 'de', 'pair', 'link')):
         raise RuntimeError('Wrong TCP Pilot pair or role. No action taken here.')
-    if digest(PILOT) != HASH or p['UNIT'].read_text() != p['service_text'](cfg):
+    if digest(PILOT) not in (HASH,'90084870fdb80716815b94e97a8d28db533c61a159e534507d8f1f9464f9e7d4') or p['UNIT'].read_text() != p['service_text'](cfg):
         raise RuntimeError('Unrecognized service or relay. No changes.')
     return cfg
 
@@ -86,8 +86,10 @@ def switch_pair(p, cfg, action):
 
 ENTRY_IP = ''
 
+LOCAL_IP=''
 def detect_entry():
-    """Only consult local kernel data. Do not send packets to an IP lookup service."""
+    global LOCAL_IP
+    LOCAL_IP=""
     def query(*args):
         try:
             return json.loads(sp.check_output(['ip','-j','-4',*args],text=True,
@@ -103,17 +105,71 @@ def detect_entry():
     addresses=[a.get('local') for dev in query('addr','show','up','scope','global')
                for a in dev.get('addr_info',[]) if usable(a.get('local'))]
     routes=query('route','get','1.1.1.1')
+    if not routes:
+        routes=query('route','show','default')
     for route in routes:
         src=route.get('prefsrc') or route.get('src')
         if usable(src) and (not addresses or src in addresses):
             return src
+        if src and any(ipaddress.IPv4Address(src) in ipaddress.ip_network(net) for net in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16','100.64.0.0/10')):
+            LOCAL_IP=src
+            return ''
     return addresses[0] if len(set(addresses))==1 else ''
 
 def ask_entry():
     label='Iran IPv4'
     if ENTRY_IP:
         label+=f' [{ENTRY_IP}]'
-    return ask(label) or ENTRY_IP
+    while True:
+        answer=ask(label) or ENTRY_IP
+        if not answer:return ''
+        try:
+            addr=ipaddress.IPv4Address(answer)
+            if not (addr.is_loopback or addr.is_unspecified or addr.is_multicast or addr.is_reserved):
+                return str(addr)
+        except ValueError:pass
+        print('Enter a valid Iran IPv4 address.')
+
+def local_entry(public,exit_ip):
+    """Keep the advertised address separate from the local socket address."""
+    import ipaddress, json, subprocess
+    public=str(ipaddress.IPv4Address(public))
+    exit_ip=str(ipaddress.IPv4Address(exit_ip))
+    def query(*args):
+        return json.loads(subprocess.check_output(['ip','-j','-4',*args],timeout=4,text=True))
+    ips={a.get('local') for d in query('addr','show','up') for a in d.get('addr_info',[])}
+    if public in ips:
+        return public
+    rows=query('route','get',exit_ip)
+    src=(rows[0].get('prefsrc') or rows[0].get('src')) if rows else None
+    private=('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16','100.64.0.0/10')
+    if not src or src not in ips or not any(ipaddress.IPv4Address(src) in ipaddress.ip_network(net) for net in private) or not ipaddress.IPv4Address(public).is_global:
+        raise ValueError(f'{public} is not a local IPv4. Check the Iran address and route to {exit_ip}.')
+    return src
+
+PUBLIC_CACHE={}
+def lookup_public(src):
+    if src in PUBLIC_CACHE:
+        return PUBLIC_CACHE[src]
+    for url in ('https://icanhazip.com','https://api.ipify.org','https://checkip.amazonaws.com'):
+        try:
+            value=sp.check_output(['curl','-q','-4','--noproxy','*','--interface',src,'-fsS','--max-time','3',url],text=True,timeout=4,stderr=sp.DEVNULL).strip()
+            addr=ipaddress.IPv4Address(value)
+            if addr.is_global and not addr.is_multicast and not addr.is_reserved:
+                PUBLIC_CACHE[src]=str(addr)
+                return str(addr)
+        except (OSError,ValueError,sp.SubprocessError):
+            pass
+    return ''
+
+def entry_pair(c):
+    public=c['ir']
+    addr=local_entry(public,c['de'])
+    if addr!=public:
+        c['local_ir']=addr
+        print(f'NAT | Local bind {addr} | Public Iran {public}')
+        print('Check inbound port mapping and the public source seen by the exit before installing.')
+ask_entry.resolve=entry_pair
 
 def ask(text):
     return input(text + ' > ').strip()
@@ -151,7 +207,7 @@ def pretty(ports):
 
 
 def run_cli(file, *args):
-    if digest(file) != HASH:
+    if digest(file) not in (HASH,'90084870fdb80716815b94e97a8d28db533c61a159e534507d8f1f9464f9e7d4'):
         raise RuntimeError('Unknown relay revision.')
     rc = sp.run([PYTHON, '-I', str(file), *args]).returncode
     if rc:
@@ -399,7 +455,7 @@ def pilot_menu():
                 print('Auto capacity replaces the old cap. New streams share up to 5 per TLS link.')
                 if yes('Upgrade and restart both? Active connections will close.'):
                     run_cli(bundle, 'upgrade')
-            elif digest(PILOT) != HASH:
+            elif digest(PILOT) not in (HASH,'90084870fdb80716815b94e97a8d28db533c61a159e534507d8f1f9464f9e7d4'):
                 print('Unsupported or modified relay. Existing installation left unchanged.')
                 return
             elif not manage(p, cfg):
@@ -595,63 +651,63 @@ def atlax_menu():
         ask('Press Enter to continue')
 
 
-REVERSE_HASH='ae96b2142328d3c48f7e9689317e5aea560558ac71130d4e9d6224488514f42b'
+REVERSE_HASH='7e2b4078a99c22d5e93fc1563f7a0d362ea2a75d3279806920e82e83ea1abf33'
 def reverse_menu(n):
     path=Path('/usr/local/lib/bestvpn.tunnels')/(REVERSE_HASH+'.py')
     if digest(path)!=REVERSE_HASH:
         raise RuntimeError('Unexpected reverse manager revision')
     return runpy.run_path(str(path))['menu'](n,ask_entry)
 
-TAP_HASH='d63f06c7e61ea767c5edac45c6655b5684398affce65926ac0d2cb5c7679ebfb'
+TAP_HASH='dae154207e7694bb91d5559779ccd242afb1c5fe06fc75364d702aacde17c6fb'
 def tap_menu(tun=False):
     path=library()/(TAP_HASH+'.py')
     if digest(path)!=TAP_HASH:
         raise RuntimeError('Unexpected OpenVPN manager revision')
     return runpy.run_path(str(path),init_globals={'TUN_MODE':tun})['menu'](ask_entry)
 
-FOU_HASH='46a5de64717611a8d572866fc5fb677fda2548cd8928e50317a4e8c0548ff6ca'
+FOU_HASH='6580a606648095d216a3683fc85a76c9b8944ee30ddfcd53095546ce19736cc8'
 def fou_menu():
     path=library()/(FOU_HASH+'.py')
     if digest(path)!=FOU_HASH:
         raise RuntimeError('Unexpected FOU manager revision')
     return runpy.run_path(str(path))['menu'](ask_entry)
 
-SSTP_HASH='94acd011f866579888ed994dd2bdb81bf51ba86f1bdb6aad5e30030aaefe56ee'
+SSTP_HASH='3cc3c6732b7197bcba74046a8b44b55de68eb9e6b4c3c7b6b4317830c9886112'
 def sstp_menu():
     path=library()/(SSTP_HASH+'.py')
     if digest(path)!=SSTP_HASH:
         raise RuntimeError('Unexpected SSTP manager revision')
     return runpy.run_path(str(path))['menu'](ask_entry)
 
-REALM_HASH='69cba7094788ed3c04ca8d4578637c4ee0d074537f60cfb64f50e300035658fe'
+REALM_HASH='ea88c960cd85b2b891d268841af5f322b33448a782eacf1fa695f870b29708d7'
 def realm_menu():
     path=library()/(REALM_HASH+'.py')
     if digest(path)!=REALM_HASH:
         raise RuntimeError('Unexpected REALM manager revision')
     return runpy.run_path(str(path))['menu'](ask_entry)
 
-STEADY_HASH='e99d8f8eadc45da211d1d054142db0e96c78b9271d0551ed682392f7840acead'
+STEADY_HASH='d035e3df94c9500af243a8feff2ca111e768701ca1183263cc443938ff9a8785'
 def steady_menu():
     path=library()/(STEADY_HASH+'.py')
     if digest(path)!=STEADY_HASH:
         raise RuntimeError('Unexpected STEADY manager revision')
     return runpy.run_path(str(path))['menu'](ask_entry)
 
-XHTTP_HASH='ff68b107265dbe31333b65002342d13bc9e53d34e673fc579586e9cc41c532e9'
+XHTTP_HASH='cc6802f9c968a3c91acc1e81f4247032a5af83ce96c19d374fac5a455920cf7a'
 def xhttp_menu():
     path=library()/(XHTTP_HASH+'.py')
     if digest(path)!=XHTTP_HASH:
         raise RuntimeError('Unexpected XHTTP manager revision')
     return runpy.run_path(str(path))['menu'](ask_entry)
 
-ORBIEN_HASH='8a3d0e76478c26a7bff1d3d4b489cb2ffebf5c51cdc16540641854c575c83eed'
+ORBIEN_HASH='30bc2c889e1dd019e683c847f960a2f580b859fee51d477aefc115b713ab4aa5'
 def orbien_menu():
     path=library()/(ORBIEN_HASH+'.py')
     if digest(path)!=ORBIEN_HASH:
         raise RuntimeError('Unexpected ORBIEN manager revision')
     return runpy.run_path(str(path))['menu'](ask_entry)
 
-NPS_HASH='731302b0a2f653bf58d63b7dec2ecff0c51b54b46dc2801539e8ba689a83fabf'
+NPS_HASH='4fe5a9ada4e42542de8457298b0f026f8f1478f4ff5f94810786ab3eb447bc7c'
 def nps_menu():
     path=library()/(NPS_HASH+'.py')
     if digest(path)!=NPS_HASH:
@@ -951,7 +1007,9 @@ def main():
         raise RuntimeError('Run as root on the entry host.')
     while True:
         ENTRY_IP=detect_entry()
-        heading('v4.10.0 beta   /   Tunnels')
+        if LOCAL_IP:ENTRY_IP=lookup_public(LOCAL_IP)
+        if LOCAL_IP:print('  Local IPv4:',LOCAL_IP,'| NAT | verify public IP and port mapping')
+        heading('v4.10.1 beta   /   Tunnels')
         print('  Iran IPv4:',ENTRY_IP or 'enter manually (no unique public address detected)')
         show_links()
         print('  Install the offline package on the IRAN host for all options.')

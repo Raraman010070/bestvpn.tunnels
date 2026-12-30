@@ -49,8 +49,8 @@ defaults
 """
     for p,l in zip(c['ports'],links(c)):
         s+=f"""listen user_{p}
-    bind {c['ir']}:{p}
-    server exit_{p} {c['de']}:{l} source {c['ir']} ssl verify required ca-file {ROOT}/ca.crt verifyhost {NAME} sni str({NAME})
+    bind {c.get('local_ir',c['ir'])}:{p}
+    server exit_{p} {c['de']}:{l} source {c.get('local_ir',c['ir'])} ssl verify required ca-file {ROOT}/ca.crt verifyhost {NAME} sni str({NAME})
 """
     return s
 def filter_text(c):
@@ -96,7 +96,7 @@ def preflight(c,ex):
         with socket.socket() as sock:
             sock.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
             try:
-                sock.bind((c['de' if ex else 'ir'],p))
+                sock.bind(((c['de'] if ex else c.get('local_ir',c['ir'])),p))
                 sock.listen(1)
             except OSError as err: raise ValueError(f'Cannot bind TCP {p}: {err}')
     if ex:
@@ -177,7 +177,7 @@ def install(c,ex,ca=None):
         check(int(pid)>0,'No service PID')
         status=sp.check_output(['ss','-Hlntp'],text=True)
         for p in (links(c) if ex else c['ports']):
-            addr=c['de' if ex else 'ir']+':'+str(p)
+            addr=(c['de'] if ex else c.get('local_ir',c['ir']))+':'+str(p)
             check(any(line.split()[3]==addr and 'pid='+pid+',' in line for line in status.splitlines()),'Listener missing '+addr)
         return ca
     except BaseException:
@@ -204,10 +204,11 @@ def probe(c,ca):
     ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.load_verify_locations(cadata=ca)
     for p,l in zip(c['ports'],links(c)):
-        with socket.create_connection((c['de'],l),6,source_address=(c['ir'],0)) as conn:
+        with socket.create_connection((c['de'],l),6,source_address=(c.get('local_ir',c['ir']),0)) as conn:
             with ctx.wrap_socket(conn,server_hostname=NAME) as secure:print(p,'TLS verified',secure.version())
 def setup(entry):
     c=dict(ir=entry(),de=input('Exit IPv4 > ').strip(),ports=[int(x.strip()) for x in input('User TCP port(s), comma separated > ').replace('،',',').split(',')],link=int(input('First exit TCP port [27462] > ') or 27462),ssh=int(input('Exit SSH port [22] > ') or 22),id=secrets.token_hex(16))
+    if hasattr(entry,'resolve'):entry.resolve(c)
     preflight(c,False)
     print(c['ir'],'->',c['de'],'user ports',c['ports'],'exit TCP',c['link'],'through',links(c).stop-1)
     print('Exit downloads verified Realm 2.9.6. Enable BBR on both. One TLS connection per user TCP connection.')

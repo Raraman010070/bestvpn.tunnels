@@ -35,7 +35,7 @@ def configs(c,private,public,target):
     server=dict(listen=c['de'],port=c['link'],protocol='vless',settings=dict(clients=[dict(id=uid)],decryption='none'),streamSettings=stream(dict(target='127.0.0.1:'+str(target),serverNames=[NAME],privateKey=private,shortIds=[sid])))
     client=dict(protocol='vless',settings=dict(vnext=[dict(address=c['de'],port=c['link'],users=[dict(id=uid,encryption='none')])]),streamSettings=stream(dict(serverName=NAME,shortId=sid,password=public,fingerprint='chrome')))
     log=dict(loglevel='warning',access='none')
-    ins=[dict(listen=c['ir'],port=p,tag='p'+str(p),protocol='dokodemo-door',settings=dict(address='127.0.0.1',port=p,network='tcp')) for p in c['ports']]
+    ins=[dict(listen=c.get('local_ir',c['ir']),port=p,tag='p'+str(p),protocol='dokodemo-door',settings=dict(address='127.0.0.1',port=p,network='tcp')) for p in c['ports']]
     deny=[str(x) for x in ipaddress.ip_network('0.0.0.0/0').address_exclude(ipaddress.ip_network('127.0.0.1/32'))]+['::/0']
     routes=[dict(type='field',network='tcp',ip=['127.0.0.1/32'],port=str(p),outboundTag='p'+str(p)) for p in c['ports']]
     outs=[dict(protocol='blackhole',tag='deny')]+[dict(protocol='freedom',tag='p'+str(p),settings=dict(redirect='127.0.0.1:'+str(p),ipsBlocked=deny)) for p in c['ports']]
@@ -80,7 +80,7 @@ def preflight(c,ex):
         with socket.socket() as sock:
             sock.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
             try:
-                sock.bind((c['de' if ex else 'ir'],p))
+                sock.bind(((c['de'] if ex else c.get('local_ir',c['ir'])),p))
                 sock.listen(1)
             except OSError as err: raise ValueError(f'Cannot bind TCP {p}: {err}')
     if ex:
@@ -89,7 +89,7 @@ def preflight(c,ex):
             except OSError as err:raise ValueError(f'Exit Xray 127.0.0.1:{p} failed: {err}')
     else:
         routes=json.loads(sp.check_output(['ip','-j','route','get',c['de']]))
-        check(routes[0].get('prefsrc')==c['ir'],'Select the routed Iran source IP for XHTTP')
+        check(routes[0].get('prefsrc')==c.get('local_ir',c['ir']),'Select the routed Iran source IP for XHTTP')
         check(hashlib.sha256((ARCH/'xhttp.bin').read_bytes()).hexdigest()==SHA,'Invalid Xray archive')
 def prepare(c,ex,payload):
     data=base64.b64decode(payload,validate=True) if ex else (ARCH/'xhttp.bin').read_bytes()
@@ -158,7 +158,7 @@ def install(c,ex,ca=None):
             pids=set(Path('/proc/'+pid+'/task/'+pid+'/children').read_text().split())
             status=sp.check_output(['ss','-Hlntp'],text=True)
             addresses={line.split()[3] for line in status.splitlines() if any('pid='+x+',' in line for x in pids)}
-            if all(c['de' if ex else 'ir']+':'+str(p) in addresses for p in (links(c) if ex else c['ports'])):break
+            if all((c['de'] if ex else c.get('local_ir',c['ir']))+':'+str(p) in addresses for p in (links(c) if ex else c['ports'])):break
             time.sleep(.2)
         else:raise ValueError('Xray listener missing')
         return ca
@@ -175,7 +175,7 @@ def act(c,ex,op):
 def remote(c,op,files=None):
     validate(c)
     loader="import sys,json; s,c,op,files=json.load(sys.stdin); ns={'__name__':'peer'};exec(s,ns);ns['peer'](c,op,files)"
-    proc=sp.run(['ssh','-4','-T','-b',c['ir'],'-p',str(c['ssh']),'-o','ConnectTimeout=12','-o','ServerAliveInterval=12','-o','ServerAliveCountMax=3','-o','ForwardAgent=no','-o','ClearAllForwardings=yes','-o','StrictHostKeyChecking=ask','root@'+c['de'],'python3 -I -c '+shlex.quote(loader)],input=json.dumps([Path(__file__).read_text(),c,op,files]),text=True,stdout=sp.PIPE,timeout=300)
+    proc=sp.run(['ssh','-4','-T','-b',c.get('local_ir',c['ir']),'-p',str(c['ssh']),'-o','ConnectTimeout=12','-o','ServerAliveInterval=12','-o','ServerAliveCountMax=3','-o','ForwardAgent=no','-o','ClearAllForwardings=yes','-o','StrictHostKeyChecking=ask','root@'+c['de'],'python3 -I -c '+shlex.quote(loader)],input=json.dumps([Path(__file__).read_text(),c,op,files]),text=True,stdout=sp.PIPE,timeout=300)
     check(proc.returncode==0,'SSH or exit action failed. Check exit status.')
     return proc.stdout
 def peer(c,op,files):
@@ -183,10 +183,11 @@ def peer(c,op,files):
     if op=='install':print(json.dumps(install(c,True,files)),end='')
     else:act(c,True,op)
 def probe(c):
-    with socket.create_connection((c['de'],c['link']),6,source_address=(c['ir'],0)):pass
+    with socket.create_connection((c['de'],c['link']),6,source_address=(c.get('local_ir',c['ir']),0)):pass
     print('Exit TCP reachable. Test your Xray profile for end-to-end verification.')
 def setup(entry):
     c=dict(ir=entry(),de=input('Exit IPv4 > ').strip(),ports=[int(x.strip()) for x in input('User TCP port(s), comma separated > ').replace('،',',').split(',')],link=int(input('Exit TCP link [27464] > ') or 27464),ssh=int(input('Exit SSH port [22] > ') or 22),id=secrets.token_hex(16))
+    if hasattr(entry,'resolve'):entry.resolve(c)
     preflight(c,False)
     print(c['ir'],'->',c['de'],'user ports',c['ports'],'link',c['link'],'BBR on both')
     if input('Type INSTALL to proceed > ')!='INSTALL':return False

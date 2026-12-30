@@ -65,7 +65,7 @@ def address(i,side):
 def config(c,i,server,fp):
     p = c['link']+i-1
     target = c['de']
-    source = c['ir']
+    source = c.get('local_ir',c['ir'])
     mode = (f'proto tcp4-server\nlocal {target}\nport {p}\ntls-server\ndh none'
             if server else f'proto tcp4-client\nremote {target} {p}\nlocal {source}\nlport 0\ntls-client\nconnect-retry 2 10\nconnect-timeout 8')
     dst = address(i,1 if server else 2) if TUN else '255.255.255.252'
@@ -105,7 +105,7 @@ defaults
 """
     for p in c['ports']:
         result += f"""listen users_{p}
-    bind {c['ir']}:{p}
+    bind {c.get('local_ir',c['ir'])}:{p}
     balance roundrobin
     default-server check inter 10s fastinter 2s downinter 3s rise 2 fall 2
 """
@@ -140,7 +140,7 @@ def checks(c,server):
         with socket.socket() as s:
             s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
             try:
-                s.bind((c['de' if server else 'ir'],p))
+                s.bind(((c['de'] if server else c.get('local_ir',c['ir'])),p))
                 s.listen()
             except OSError as e:
                 raise RuntimeError(f'TCP port {p}: {e}') from e
@@ -322,7 +322,7 @@ def listener(addr,port):
 def verify(c):
     ready(c)
     for p in c['ports']:
-        with socket.create_connection((c['ir'],p),3):
+        with socket.create_connection((c.get('local_ir',c['ir']),p),3):
             print('Entry TCP OK',p)
 
 def install(entry):
@@ -334,6 +334,7 @@ def install(entry):
     if ir==de or set(public)&{22,ssh} or not 1<=start<=65536-COUNT or not 1<=ssh<=65535 or set(range(start,start+COUNT)) & set(public+[ssh]):
         raise ValueError('Check IP addresses and overlapping ports')
     c=dict(links=COUNT,number=12 if TUN else 9,ir=ir,de=de,ports=public,link=start,ssh=ssh,pair=secrets.token_hex(16))
+    if hasattr(entry,'resolve'):entry.resolve(c)
     checks(c,False)
     print(f'{ir} -> {de} via TCP {start}-{start+COUNT-1}, user ports {public}. Enable BBR on both.')
     if input('Type INSTALL to proceed > ').strip()!='INSTALL':
@@ -351,7 +352,7 @@ def install(entry):
         ready(c)
         ctl('enable','--now',ROUTER)
         for _ in range(30):
-            if all(listener(c['ir'],p) for p in public):
+            if all(listener(c.get('local_ir',c['ir']),p) for p in public):
                 break
             time.sleep(0.2)
         verify(c)

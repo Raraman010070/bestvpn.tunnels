@@ -63,7 +63,7 @@ def validate(c):
 def endpoints(c):
     a,b=map(str,ipaddress.ip_network(c['net']).hosts())
     if c['side']=='entry':
-        return c['ir'],c['de'],a,b
+        return c.get('local_ir',c['ir']),c['de'],a,b
     return c['de'],c['ir'],b,a
 
 def rules(c):
@@ -250,6 +250,7 @@ def menu(entry):
                 net=input('Tunnel IPv4 subnet [10.80.0.0/30] > ').strip() or '10.80.0.0/30',
                 mtu=int(input('MTU [1400] > ') or 1400),
                 ssh=port(input('Exit SSH port [22] > ') or 22),id=secrets.token_hex(12))
+            if hasattr(entry,'resolve'):entry.resolve(c)
             validate(c)
             print('Iran enables IPv4 forwarding. FOU carries TCP user ports over UDP.')
             if input('Type INSTALL to proceed > ')!='INSTALL':

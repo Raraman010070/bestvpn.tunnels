@@ -411,7 +411,9 @@ def install(n,entry_prompt=None):
     if link in ports:
         raise ValueError(f'User and link ports are both {link}. Choose another link port.')
     print('[1/6] Checking Iran IPv4 and local ports...',flush=True)
-    check_entry(ir,ports,link)
+    bind={'ir':ir,'de':de}
+    if hasattr(entry_prompt,'resolve'):entry_prompt.resolve(bind)
+    check_entry(bind.get('local_ir',ir),ports,link)
     raw=input('Exit SSH port [22] > ').strip() or '22'
     if not raw.isdecimal() or not 1<=int(raw)<=65535:
         raise ValueError('Exit SSH port must be 1-65535.')

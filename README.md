@@ -1,4 +1,7 @@
-# bestvpn.tunnels · v4.10.0 beta
+# bestvpn.tunnels · v4.10.1 beta
+
+### NAT and direct IPv4
+The menu proposes the routed public IPv4 when assigned locally. For private or shared IPv4 routes it tries HTTPS via curl on that source (icanhazip.com, api.ipify.org, checkip.amazonaws.com). Those services see the outbound IP. Enter accepts the suggestion. Override with the actual public address if necessary. New installs use the local source towards the exit for listening and retain the public IP for peer access. Use a stable 1:1 NAT mapping. Ensure inbound user ports, and the link port on reverse tunnels, reach the machine at the same port numbers. FOU requires UDP forwarding. No inbound mapping can be inferred from outbound HTTPS. Asymmetric NAT, dynamic leases, multiple gateways and provider filtering may require provider setup. Existing services keep their original configuration.
 
 Option 17 NPS Enhanced (China) is a reverse TCP tunnel over TLS. On Ubuntu 24.04 amd64 run the ZIP on Iran, select 17 then 1 and enter 1–128 unique ports such as 41680,42760. Each port forwards to the same TCP port on exit loopback. SSH is needed for setup. Only the exit IP can reach the Iran link (default 27467). Web, P2P and UDP listeners are disabled. Test your profiles after setup. Remove on Iran first and optionally remove on exit. The standalone exit manager handles script-installed pairs only. GPLv3 license in nps-LICENSE. Unmodified linux amd64 release binaries and corresponding source at https://github.com/djylb/nps/releases/tag/v0.35.8 and https://github.com/djylb/nps/tree/v0.35.8 .
 
@@ -198,9 +201,9 @@ Existing eight-link pairs keep their saved layout. To migrate, record your ports
   selected release once per install on the exit using official release digests.
   No GitHub access is needed from Iran. Launch with the actual manager ZIP name.
 * For options 1–10 and 12 without downloads on either server, run
-  `python3 -I bestvpn.tunnels-v4.10.0-manager.zip build` on a connected Linux host
+  `python3 -I bestvpn.tunnels-v4.10.1-manager.zip build` on a connected Linux host
   or run `python3 -I build-offline.py` from this checkout. Transfer the resulting
-  `bestvpn.tunnels-v4.10.0-offline.zip` to Iran. Check its SHA256 over a trusted channel.
+  `bestvpn.tunnels-v4.10.1-offline.zip` to Iran. Check its SHA256 over a trusted channel.
   The Offline package workflow also builds this ZIP and runs loopback tests.
   Download and unpack the outer GitHub artifact once to get the executable ZIP.
 * Upstream archives are kept intact: [Molehill](https://github.com/NIyueeE/molehill),
@@ -224,7 +227,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/Raraman010070/bestvpn.tunnel
 Offline: transfer the offline ZIP to `/root/` on Iran with WinSCP (do not
 extract it). Then run:
 ```bash
-python3 -I /root/bestvpn.tunnels-v4.10.0-offline.zip
+python3 -I /root/bestvpn.tunnels-v4.10.1-offline.zip
 ```
 
 Add `verify` to that command to check bundled file checksums without

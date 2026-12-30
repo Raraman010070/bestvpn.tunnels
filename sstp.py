@@ -52,7 +52,7 @@ defaults
 """
     for p in c['ports']:
         text+=f"""listen users_{p}
-    bind {c['ir']}:{p}
+    bind {c.get('local_ir',c['ir'])}:{p}
     balance roundrobin
     default-server check inter 10s fastinter 2s downinter 3s rise 2 fall 2
 """
@@ -175,7 +175,7 @@ def preflight(c,server):
     for p in range(c['link'],c['link']+8) if server else c['ports']:
         with socket.socket() as s:
             s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
-            s.bind((c['de' if server else 'ir'],p))
+            s.bind(((c['de'] if server else c.get('local_ir',c['ir'])),p))
     if server:
         for p in c['ports']:
             socket.create_connection((c['de'],p),3).close()
@@ -329,7 +329,7 @@ def ready(c):
         return False
     for p in c['ports']:
         try:
-            socket.create_connection((c['ir'],p),2).close()
+            socket.create_connection((c.get('local_ir',c['ir']),p),2).close()
         except OSError:
             return False
     with concurrent.futures.ThreadPoolExecutor(32) as pool:
@@ -346,6 +346,7 @@ def install(entry):
     print('Allow TCP',c['link'],'through',c['link']+7,'from Iran to exit. Use wildcard Xray listeners.')
     if input('Type INSTALL to proceed > ')!='INSTALL':
         return False
+    if hasattr(entry,'resolve'):entry.resolve(c)
     preflight(c,False)
     need=client_packages()
     keys=[secrets.token_hex(24) for i in LINKS]

@@ -27,7 +27,7 @@ def validate(c):
     check(all(type(i)==int and 1<=i<=65535 for i in [*p,c['link'],c['ssh']]) and 1024<=c['link'] and links(c).stop<=65536,'Invalid port range')
     check(not (set(p)&set(links(c)) or (set(p)|set(links(c)))&{22,c['ssh']}),'Overlapping ports')
 def filter_text(c):
-    rule=f"-p tcp -d {c['ir']} --dport {c['link']} ! -s {c['de']} -m comment --comment bvpn-orbien -j DROP"
+    rule=f"-p tcp -d {c.get('local_ir',c['ir'])} --dport {c['link']} ! -s {c['de']} -m comment --comment bvpn-orbien -j DROP"
     return f"""[Unit]
 After=network.target
 [Service]
@@ -66,7 +66,7 @@ def preflight(c,ex):
         with socket.socket() as sock:
             sock.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
             try:
-                sock.bind((c['de' if ex else 'ir'],p))
+                sock.bind(((c['de'] if ex else c.get('local_ir',c['ir'])),p))
                 sock.listen(1)
             except OSError as err: raise ValueError(f'Cannot bind TCP {p}: {err}')
     if ex:
@@ -75,7 +75,7 @@ def preflight(c,ex):
             except OSError as err:raise ValueError(f'Exit Xray 127.0.0.1:{p} failed: {err}')
     else:
         routes=json.loads(sp.check_output(['ip','-j','route','get',c['de']]))
-        check(routes[0].get('prefsrc')==c['ir'],'Select the routed Iran source IP for Orbien')
+        check(routes[0].get('prefsrc')==c.get('local_ir',c['ir']),'Select the routed Iran source IP for Orbien')
         check(hashlib.sha256((ARCH/'orbien.bin').read_bytes()).hexdigest()==SHA,'Invalid Orbien archive')
 def generate():
     data={'token':secrets.token_hex(32)}
@@ -110,7 +110,8 @@ tcpMux = false
         s=f'server = "{addr}"\nuser = "bestvpn"\n'+head+'protocol = "tcp"\npoolCount = 16\n[transport.tls]\nenable = true\nserverName = "server.orbien.internal"\n'
     else:
         ports=','.join(map(str,c['ports']))
-        s=f'listen = "{addr}"\nproxyAddr = "{c["ir"]}"\nallowPorts = "{ports}"\n'+head+'maxConnPool = 16\n[transport.tls]\nforce = true\n'
+        addr=c.get("local_ir",c["ir"])+":"+str(c["link"])
+        s=f'listen = "{addr}"\nproxyAddr = "{c.get("local_ir",c["ir"])}"\nallowPorts = "{ports}"\n'+head+'maxConnPool = 16\n[transport.tls]\nforce = true\n'
     s+=f'certFile = "./{n}.crt"\nkeyFile = "./{n}.key"\ntrustedCaFile = "./ca.crt"\n'
     if ex:
         for p in c['ports']:s+=f'[[tunnels]]\nname = "port{p}"\nprotocol = "tcp"\nservice = "127.0.0.1:{p}"\nremotePort = {p}\n'
@@ -165,7 +166,7 @@ def act(c,ex,op):
 def remote(c,op,files=None):
     validate(c)
     loader="import sys,json; s,c,op,files=json.load(sys.stdin); ns={'__name__':'peer'};exec(s,ns);ns['peer'](c,op,files)"
-    proc=sp.run(['ssh','-4','-T','-b',c['ir'],'-p',str(c['ssh']),'-o','ConnectTimeout=12','-o','ServerAliveInterval=12','-o','ServerAliveCountMax=3','-o','ForwardAgent=no','-o','ClearAllForwardings=yes','-o','StrictHostKeyChecking=ask','root@'+c['de'],'python3 -I -c '+shlex.quote(loader)],input=json.dumps([Path(__file__).read_text(),c,op,files]),text=True,stdout=sp.PIPE,timeout=300)
+    proc=sp.run(['ssh','-4','-T','-b',c.get('local_ir',c['ir']),'-p',str(c['ssh']),'-o','ConnectTimeout=12','-o','ServerAliveInterval=12','-o','ServerAliveCountMax=3','-o','ForwardAgent=no','-o','ClearAllForwardings=yes','-o','StrictHostKeyChecking=ask','root@'+c['de'],'python3 -I -c '+shlex.quote(loader)],input=json.dumps([Path(__file__).read_text(),c,op,files]),text=True,stdout=sp.PIPE,timeout=300)
     check(proc.returncode==0,'SSH or exit action failed. Check exit status.')
     return proc.stdout
 def peer(c,op,files):
@@ -177,11 +178,12 @@ def probe(c,early=False):
     for _ in range(60):
         pid=sp.check_output(['systemctl','show','-p','MainPID','--value',UNIT.name],text=True).strip()
         addrs={l.split()[3] for l in sp.check_output(['ss','-Hlntp'],text=True).splitlines() if 'pid='+pid+',' in l}
-        if all(c['ir']+':'+str(p) in addrs for p in ports):print('Orbien TCP listeners ready');return
+        if all(c.get('local_ir',c['ir'])+':'+str(p) in addrs for p in ports):print('Orbien TCP listeners ready');return
         time.sleep(.4)
     raise ValueError('Missing Orbien listener. Check logs, firewall and exit status.')
 def setup(entry):
     c=dict(ir=entry(),de=input('Exit IPv4 > ').strip(),ports=[int(x.strip()) for x in input('User TCP port(s), comma separated > ').replace('،',',').split(',')],link=int(input('Iran TCP link [27465] > ') or 27465),ssh=int(input('Exit SSH port [22] > ') or 22),id=secrets.token_hex(16))
+    if hasattr(entry,'resolve'):entry.resolve(c)
     preflight(c,False)
     print(c['ir'],'->',c['de'],'user ports',c['ports'],'link',c['link'],'BBR on both')
     if input('Type INSTALL to proceed > ')!='INSTALL':return False

@@ -91,7 +91,7 @@ class Dashboard(unittest.TestCase):
                 module=engine if n==2 else vars(reverse)
                 def digest(path):
                     return g['TW_HASH'] if n==2 else g['REVERSE_HASH']
-                with patch.dict(g,detect_entry=lambda:'192.0.2.1',show_links=lambda:None,
+                with patch.dict(g,local_entry=lambda ir,de:ir,detect_entry=lambda:'192.0.2.1',show_links=lambda:None,
                                 ping_status=lambda:'enabled',library=lambda:self.root,
                                 digest=digest,engine=lambda path:engine,run_cli=lambda *a:True,
                                 atlax_cli=lambda *a:True),patch('os.geteuid',return_value=0), \
