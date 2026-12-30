@@ -1,4 +1,4 @@
-"""Eight independent point-to-point OpenVPN TAP or TUN links with per-port health checks."""
+"""Independent point-to-point OpenVPN TAP or TUN links with per-port health checks."""
 import base64, concurrent.futures, hashlib, ipaddress, json, os, platform, secrets
 import shlex, shutil, socket, subprocess as sp, sys, tempfile, time, urllib.request
 from pathlib import Path
@@ -20,7 +20,8 @@ PREFIX = 'bvpn-'+MODE
 ROOT = Path('/etc')/PREFIX
 BBR = Path('/etc/sysctl.d')/('99-'+PREFIX+'.conf')
 SYSTEM = Path('/etc/systemd/system')
-LINKS = range(1,9)
+COUNT = 16 if TUN else 8
+LINKS = range(1,COUNT+1)
 UNITS = [f'{PREFIX}@{i}.service' for i in LINKS]
 FILTER = 'bvpn-tun-filter.service' if TUN else 'bvpn-link-filter.service'
 ROUTER = 'bvpn-tun-router.service' if TUN else 'bvpn-router.service'
@@ -28,6 +29,13 @@ RUNTIME = ROUTER.removesuffix('.service')
 TEMPLATE = PREFIX+'@.service'
 FIRST = 27541 if TUN else 27001
 ARCHIVES = Path('/usr/local/lib/bestvpn.tunnels/archives')
+
+def links_for(c):
+    # Records created before 4.5 always had eight links.
+    count=c.get('links',8)
+    if type(count) is not int or count not in (8,COUNT):
+        raise ValueError('Unexpected saved link count')
+    return range(1,count+1)
 
 def packages(folder, online=False):
     for path, digest in PACKAGES.items():
@@ -57,8 +65,9 @@ def address(i,side):
 def config(c,i,server,fp):
     p = c['link']+i-1
     target = c['de']
+    source = c['ir']
     mode = (f'proto tcp4-server\nlocal {target}\nport {p}\ntls-server\ndh none'
-            if server else f'proto tcp4-client\nremote {target} {p}\nnobind\ntls-client\nconnect-retry 2 10\nconnect-timeout 8')
+            if server else f'proto tcp4-client\nremote {target} {p}\nlocal {source}\nlport 0\ntls-client\nconnect-retry 2 10\nconnect-timeout 8')
     dst = address(i,1 if server else 2) if TUN else '255.255.255.252'
     options = 'topology p2p\ndisable-dco\n' if TUN else ''
     return f"""dev {MODE}bv{i}
@@ -100,7 +109,7 @@ defaults
     balance roundrobin
     default-server check inter 10s fastinter 2s downinter 3s rise 2 fall 2
 """
-        for i in LINKS:
+        for i in links_for(c):
             result += f'    server link{i} {address(i,2)}:{p} source {address(i,1)}\n'
     return result
 
@@ -121,13 +130,13 @@ def checks(c,server):
     if not Path('/dev/net/tun').exists():
         raise RuntimeError('TUN/TAP unavailable')
     routes = json.loads(sp.check_output(['ip','-j','-4','route']))
-    for i in LINKS:
+    for i in links_for(c):
         block = ipaddress.ip_network(address(i,0)+'/30')
         if Path(f'/sys/class/net/{MODE}bv{i}').exists() or any(
             block.overlaps(ipaddress.ip_network(r['dst'],strict=False))
             for r in routes if r.get('dst','default')!='default'):
             raise RuntimeError(f'{MODE.upper()} interface or route in use for {block}')
-    for p in (range(c['link'],c['link']+8) if server else c['ports']):
+    for p in (range(c['link'],c['link']+len(links_for(c))) if server else c['ports']):
         with socket.socket() as s:
             s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
             try:
@@ -180,6 +189,8 @@ WantedBy=multi-user.target
 """
 
 def deploy(c,server,fp,files):
+    if len(links_for(c))!=COUNT:
+        raise ValueError('Unexpected link count for new install')
     checks(c,server)
     ROOT.mkdir(mode=0o700)
     (ROOT/'pair.json').write_text(json.dumps(c))
@@ -194,10 +205,10 @@ def configure(c,server,fp):
     import re
     if not re.fullmatch(r'(?:[A-F0-9]{2}:){31}[A-F0-9]{2}',fp):
         raise ValueError('Invalid peer fingerprint')
-    for i in LINKS:
+    for i in links_for(c):
         (ROOT/f'{i}.conf').write_text(config(c,i,server,fp))
     if server:
-        match=f"-d {c['de']} -p tcp --dport {c['link']}:{c['link']+7} ! -s {c['ir']} -m comment --comment {PREFIX} -j DROP"
+        match=f"-d {c['de']} -p tcp --dport {c['link']}:{c['link']+len(links_for(c))-1} ! -s {c['ir']} -m comment --comment {PREFIX} -j DROP"
         (SYSTEM/FILTER).write_text(f"""[Unit]
 After=network.target
 [Service]
@@ -229,13 +240,14 @@ def owned(c):
     return f.is_file() and json.loads(f.read_text())==c
 
 def manage(c,server,op):
+    units=UNITS[:len(links_for(c))]
     if op=='remove' and not ROOT.exists():
         return
     if not owned(c):
         raise RuntimeError('Pair record missing or mismatched')
     if op=='remove':
-        for group in ([UNITS,[FILTER]] if server else [[ROUTER],UNITS]):
-            if (SYSTEM/(TEMPLATE if group==UNITS else group[0])).exists():
+        for group in ([units,[FILTER]] if server else [[ROUTER],units]):
+            if (SYSTEM/(TEMPLATE if group==units else group[0])).exists():
                 ctl('disable','--now',*group)
         for unit in (TEMPLATE,FILTER if server else ROUTER):
             (SYSTEM/unit).unlink(missing_ok=True)
@@ -247,7 +259,7 @@ def manage(c,server,op):
     elif op in ('start','stop','restart'):
         if not server and op!='start':
             ctl('stop',ROUTER)
-        ctl(op,*UNITS)
+        ctl(op,*units)
         if not server and op!='stop':
             ready(c)
             ctl('enable','--now',ROUTER)
@@ -256,9 +268,11 @@ def manage(c,server,op):
 
 def peer():
     os.umask(0o077)
+    print('SSH authenticated. Receiving request on exit...',file=sys.stderr,flush=True)
     req=json.load(sys.stdin)
     c,op=req['pair'],req['op']
     if op=='install':
+        print('Transfer complete. Checking exit and Xray ports...',file=sys.stderr,flush=True)
         print(deploy(c,True,req['fp'],req['files']))
     elif op=='rollback':
         if owned(c):
@@ -268,10 +282,15 @@ def peer():
 
 def remote(c,op,**kw):
     code=f'TUN_MODE={TUN!r}\n'+Path(__file__).read_text()+'\npeer()\n'
-    return sp.check_output(['ssh','-4','-o','ConnectTimeout=12','-o','ClearAllForwardings=yes',
+    try:
+        return sp.check_output(['ssh','-4','-o','ConnectTimeout=12','-o','ServerAliveInterval=15','-o','ServerAliveCountMax=3','-o','ClearAllForwardings=yes',
         '-o','ForwardAgent=no','-o','StrictHostKeyChecking=ask','-p',str(c['ssh']),'root@'+c['de'],
         'python3 -I -c '+shlex.quote(code)],input=json.dumps(dict(pair=c,op=op,**kw)).encode(),
         timeout=360).decode().strip()
+    except sp.TimeoutExpired:
+        raise RuntimeError(f'SSH {op} timed out after 360s. Check exit state.') from None
+    except sp.CalledProcessError as e:
+        raise RuntimeError(f'SSH {op} failed (exit code {e.returncode}). See details above.') from None
 
 def ready(c):
     def probe(pair):
@@ -281,13 +300,13 @@ def ready(c):
                 return None
         except OSError:
             return pair
-    pairs=[(i,p) for p in c['ports'] for i in LINKS]
+    pairs=[(i,p) for p in c['ports'] for i in links_for(c)]
     until=time.monotonic()+60
     with concurrent.futures.ThreadPoolExecutor(32) as pool:
         while True:
             failed=list(filter(None,pool.map(probe,pairs)))
             if not failed:
-                print(f"8/8 links OK on all {len(c['ports'])} ports")
+                print(f"{len(links_for(c))}/{len(links_for(c))} links OK on all {len(c['ports'])} ports")
                 return
             if time.monotonic()>=until:
                 raise RuntimeError(f'Unreachable (link,port): {failed[:12]}')
@@ -310,13 +329,13 @@ def install(entry):
     ir=str(ipaddress.IPv4Address(entry()))
     de=str(ipaddress.IPv4Address(input('Exit IPv4 > ').strip()))
     public=ports(input('User TCP ports [41680,42760,...] > '))
-    start=int(input(f'First of eight link TCP ports [{FIRST}] > ').strip() or FIRST)
+    start=int(input(f'First of {COUNT} link TCP ports [{FIRST}] > ').strip() or FIRST)
     ssh=int(input('Exit SSH port [22] > ').strip() or 22)
-    if ir==de or set(public)&{22,ssh} or not 1<=start<=65528 or not 1<=ssh<=65535 or set(range(start,start+8)) & set(public+[ssh]):
+    if ir==de or set(public)&{22,ssh} or not 1<=start<=65536-COUNT or not 1<=ssh<=65535 or set(range(start,start+COUNT)) & set(public+[ssh]):
         raise ValueError('Check IP addresses and overlapping ports')
-    c=dict(number=12 if TUN else 9,ir=ir,de=de,ports=public,link=start,ssh=ssh,pair=secrets.token_hex(16))
+    c=dict(links=COUNT,number=12 if TUN else 9,ir=ir,de=de,ports=public,link=start,ssh=ssh,pair=secrets.token_hex(16))
     checks(c,False)
-    print(f'{ir} -> {de} via TCP {start}-{start+7}, user ports {public}. Enable BBR on both.')
+    print(f'{ir} -> {de} via TCP {start}-{start+COUNT-1}, user ports {public}. Enable BBR on both.')
     if input('Type INSTALL to proceed > ').strip()!='INSTALL':
         return False
     files={n:base64.b64encode(b).decode() for n,b in packages(ARCHIVES,True)}
@@ -327,6 +346,7 @@ def install(entry):
         print('Installing exit over SSH and checking exit listeners...')
         attempted=True
         other=remote(c,'install',files=files,fp=fp)
+        print(f"Starting {COUNT} OpenVPN links from {ir} to {de}...",flush=True)
         configure(c,False,other)
         ready(c)
         ctl('enable','--now',ROUTER)
@@ -349,7 +369,7 @@ def install(entry):
 
 def menu(entry):
     while True:
-        print(f'{MODE.upper()} 8-Link TCP | 1 Install pair  2 Status  3 Restart  4 Stop  5 Start  6 Logs  7 Remove pair  0 Back')
+        print(f'{MODE.upper()} {COUNT}-Link TCP (new installs) | 1 Install pair  2 Status  3 Restart  4 Stop  5 Start  6 Logs  7 Remove pair  0 Back')
         choice=input('Choice > ').strip()
         if choice=='0':
             return False
@@ -363,6 +383,7 @@ def menu(entry):
             print('No managed pair. Standalone trial installations are left unchanged.')
             continue
         c=json.loads((ROOT/'pair.json').read_text())
+        print('Installed links:',len(links_for(c)))
         if choice=='2':
             print(c['de'],c['ports'])
             verify(c)
@@ -379,7 +400,7 @@ def menu(entry):
                     try:
                         remote(c,op)
                         print('Exit cleanup completed.')
-                    except (OSError,sp.SubprocessError):
+                    except (OSError,sp.SubprocessError,RuntimeError):
                         print('Iran removed. Exit cleanup unconfirmed.')
                 return False
             remote(c,op)

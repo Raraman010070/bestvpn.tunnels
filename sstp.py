@@ -180,6 +180,31 @@ def preflight(c,server):
         for p in c['ports']:
             socket.create_connection((c['de'],p),3).close()
 
+def client_packages():
+    missing={pkg for pkg in CLIENT if sp.run(
+        ['dpkg-query','-W','-f=${Status}',pkg],capture_output=True,text=True
+    ).stdout!='install ok installed'}
+    # An installed core may be older than the exact version the new library needs.
+    for pair in (CLIENT[1:3],CLIENT[3:5]):
+        if missing.intersection(pair):
+            missing.update(pair)
+    return [pkg for pkg in CLIENT if pkg in missing]
+
+def check_local_packages(debs):
+    # Simulate against only local archives and installed packages. No APT downloads.
+    with tempfile.TemporaryDirectory() as lists:
+        Path(lists,'partial').mkdir()
+        cmd=['apt-get','-s','--no-remove','--no-install-recommends',
+             '-o','Dir::State::lists='+lists+'/', '-o','Dir::Cache::pkgcache=',
+             '-o','Dir::Cache::srcpkgcache=','install',*debs]
+        plan=sp.run(cmd,env=dict(os.environ,LC_ALL='C'),text=True,
+                    stdout=sp.PIPE,stderr=sp.STDOUT)
+        allowed={f.stem for f in debs}
+        extra={line.split()[1].split(':')[0] for line in plan.stdout.splitlines()
+               if line.startswith(('Inst ','Conf '))}-allowed
+        if plan.returncode or extra or 'DOWNGRADED' in plan.stdout:
+            raise RuntimeError('SSTP offline package check failed before dpkg. '+plan.stdout)
+
 def prepare_exit(need):
     env=dict(os.environ,DEBIAN_FRONTEND='noninteractive',NEEDRESTART_MODE='l')
     run('apt-get','update',env=env)
@@ -217,7 +242,7 @@ def prepare_entry(bundle):
             else:
                 debs.append(f)
         if debs:
-            run('apt-get','-s','--no-download','--no-remove','--no-install-recommends','install',*debs)
+            check_local_packages(debs)
             run('dpkg','-i',*debs,env=dict(os.environ,DEBIAN_FRONTEND='noninteractive'))
     (ROOT/'host.crt').write_text(bundle['crt'])
     (ROOT/'haproxy.cfg').write_text(router(bundle['pair']))
@@ -322,11 +347,12 @@ def install(entry):
     if input('Type INSTALL to proceed > ')!='INSTALL':
         return False
     preflight(c,False)
-    need=[pkg for pkg in CLIENT if sp.run(['dpkg-query','-W','-f=${Status}',pkg],
-        capture_output=True,text=True).stdout!='install ok installed']
+    need=client_packages()
     keys=[secrets.token_hex(24) for i in LINKS]
     bundle=remote(c,'install',keys=keys,need=need)
     try:
+        if set(bundle['files'])!=set(PROXY+need):
+            raise RuntimeError('Incomplete SSTP package bundle')
         if bundle['pair']!=c:
             raise RuntimeError('Unexpected exit pair')
         deploy(c,False,keys,need,bundle)

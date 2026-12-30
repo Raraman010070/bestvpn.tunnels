@@ -3,12 +3,15 @@ import os, sys, zipfile, runpy, hashlib, subprocess
 from pathlib import Path
 os.chdir(Path(__file__).resolve().parent)
 mod=runpy.run_path('reverse.py')
-target=Path('bestvpn.tunnels-v4.0-beta.zip')
+target=Path('bestvpn.tunnels-v4.10.0-offline.zip')
 with zipfile.ZipFile(target.with_suffix('.tmp'),'w',zipfile.ZIP_DEFLATED) as z:
     for name in ('__main__.py','install.sh','bestvpn.tunnels','tcp-pilot.py','tlswrapper.py',
                  'tlswrapper-v4.1.1.bundle','atlax-multi.bundle','README.md','README-v3.2.md',
-                 'ATLAX-TESTS.txt','atlax-multi-source.tar.gz','reverse.py','tap.py','fou.py','sstp.py','build-offline.py'):
-        z.write(name)
+                 'ATLAX-TESTS.txt','atlax-multi-source.tar.gz','reverse.py','tap.py','fou.py','sstp.py','realm.py','steady.py','steady.bin','steady-LICENSE','xhttp.py','xhttp.bin','xhttp-LICENSE','orbien.py','orbien.bin','orbien-LICENSE','nps.py','nps.bin','nps-LICENSE','build-offline.py'):
+        if name in ('nps.bin','xhttp.bin') and not Path(name).exists():
+            z.writestr(name,b''.join(p.read_bytes() for p in sorted(Path('.').glob(name+'.part??'))))
+        else:
+            z.write(name)
     sums=[]
     tap=runpy.run_path('tap.py')
     for name,data in tap['packages'](Path('packages'),True):

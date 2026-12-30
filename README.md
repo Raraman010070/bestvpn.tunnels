@@ -1,8 +1,22 @@
-# bestvpn.tunnels · v4.4.0 beta
+# bestvpn.tunnels · v4.10.0 beta
+
+Option 17 NPS Enhanced (China) is a reverse TCP tunnel over TLS. On Ubuntu 24.04 amd64 run the ZIP on Iran, select 17 then 1 and enter 1–128 unique ports such as 41680,42760. Each port forwards to the same TCP port on exit loopback. SSH is needed for setup. Only the exit IP can reach the Iran link (default 27467). Web, P2P and UDP listeners are disabled. Test your profiles after setup. Remove on Iran first and optionally remove on exit. The standalone exit manager handles script-installed pairs only. GPLv3 license in nps-LICENSE. Unmodified linux amd64 release binaries and corresponding source at https://github.com/djylb/nps/releases/tag/v0.35.8 and https://github.com/djylb/nps/tree/v0.35.8 .
+
+Option 16 Orbien (China) uses reverse TCP, token and mTLS with 16 shared ready connections and no TCP mux. The China label is a menu category. Run on Ubuntu 24.04 amd64 in Iran. Enter 1 to 128 distinct TCP ports and allow the exit address on the Iran TCP link (27465 by default). SSH and local services on exit loopback are required. Reinstall before certificate expiry (730 days). The server was built for generic x86-64 from https://github.com/orbien-org/orbien/tree/v3.11.0 without dashboard assets, bundled with the official musl client. See orbien-LICENSE.
+
+Option 15 uses XHTTP + REALITY over TCP with automatic connections. One link port (default 27464) carries up to 128 distinct TCP user ports. Run the ZIP on Ubuntu 24.04 amd64 in Iran using the routed IPv4. Requires Python 3, OpenSSL, systemd, SSH, iproute2 and iptables. Each port must listen on exit loopback. Installation checks listeners and TCP reachability only. Verify each client profile. Manual services are never overwritten. Remove locally first, then optionally over SSH. The embedded Xray 26.4.25 is unmodified. MPL 2.0 license in xhttp-LICENSE and source at https://github.com/XTLS/Xray-core/tree/v26.4.25 . Reinstall before local certificate expiry (730 days).
+
+Option 14 runs Steady-Tun 1.5.0 with HAProxy and mutual TLS. Run the offline ZIP on Ubuntu 24.04 amd64 in Iran. Python 3, OpenSSL, SSH, systemd, iproute2, dpkg-deb and iptables are required. The exit receives the bundled HAProxy packages via SSH. Use the routed Iran IPv4. Enter 1 to 128 distinct TCP user ports with matching Xray listeners on the exit loopback. Reserve one consecutive exit TCP port per user port starting at 27463. Each port keeps 16 idle sessions, renewed after 90 seconds. HAProxy maxconn 10000 covers all sessions, including idle ones. Certificates expire after 730 days. Reinstall before expiry. Removal is local first. For manually installed services use their original management method. See steady-LICENSE for the upstream license.
+
+Option 13 is Realm TLS, TCP only, for Ubuntu 24.04 amd64. Iran uses bundled HAProxy. Exit requires curl, GitHub access for the pinned Realm 2.9.6 archive, OpenSSL and iptables. Allow one consecutive exit TCP port per user port starting at 27462 from the Iran address. Xray must listen on each matching exit loopback port. The entry uses one TLS connection per incoming TCP connection, with maxconn 10000 total. Renew by reinstalling before the certificate expires in 730 days. Existing manual services are not adopted. Removal starts on Iran and optionally continues on the exit.
+
+SSTP option 11 now transfers paired libraries and simulates installation using local packages only. The exit still needs Internet access for building and downloading. Existing tunnels do not need reinstallation.
+
+New successful menu installs also deploy bestvpn.exit via a separate SSH call. A failed transfer leaves the tunnel running. For existing pairs run the standalone Exit ZIP on the exit.
 
 Telegram ID : [https://t.me/raman_cv](https://t.me/raman_cv)
 
-After a successful installation, all eleven tunnel options return directly to the main
+After a successful installation, all sixteen tunnel options return directly to the main
 menu with a confirmation message. No extra Enter or Back is required.
 
 The main menu refreshes the active tunnel and exit IPv4 on each redraw.
@@ -10,7 +24,7 @@ It checks locally managed systemd services and their established TCP links.
 No SSH login is required for this view. This is a socket snapshot, not an
 end-to-end application test. Removing the last pair clears the displayed peer.
 
-Ten TCP tunnel managers and one FOU/IPIP option. Run all eleven installers on the
+Ten TCP tunnel managers and one FOU/IPIP option. Run all sixteen installers on the
 **Iran entry server**, not the exit server. The exit needs SSH access from Iran
 during installation and paired management, with a verified host key.
 
@@ -156,23 +170,27 @@ Existing standalone test units are never adopted or overwritten. Removal
 deletes managed SSTP files locally first and prompts for matching exit cleanup.
 System packages remain installed. BBR settings are preserved.
 
+New TAP and TUN clients bind outbound TCP to the selected Iran IPv4 with ephemeral source ports. SSH uses normal routing. The selected IP must be routable and visible to the exit without source NAT. Existing pairs retain their configuration.
+
 ### 12 · OpenVPN TUN Multi-Link (Ubuntu 24.04 amd64)
 
 Run on Iran and select 12 then 1. Enter the exit IPv4 and matching TCP user
-ports such as `41680,42760`. Permit the eight consecutive TCP ports on the
-exit from the Iran address only (default 27541–27548). Each server needs
+ports such as `41680,42760`. Permit the sixteen consecutive TCP ports on the
+exit from the Iran address only (default 27541–27556). Each server needs
 /dev/net/tun and the prerequisites listed for option 10. The full ZIP carries
 the same verified OpenVPN and HAProxy packages as TAP. Only Iran needs the ZIP.
 SSH transfers the exit files and each host creates its own private key.
 
-The eight layer-3 point-to-point links use 10.98.1.1/2 through 10.98.8.1/2,
+The sixteen layer-3 point-to-point links use 10.98.1.1/2 through 10.98.16.1/2,
 MTU 1400, TCP, pinned peer certificates (825 days), and AES-256-GCM.
 Reserve these address pairs and make Xray reachable at all exit tunnel
 addresses. Restrict direct public access to Xray separately. HAProxy shares
 a 20,000-connection limit across all user ports. This is not a load test.
 BBR is enabled on both endpoints. Use Status to check every port through
-all eight paths. Remove deletes Iran first, then offers optional exit cleanup.
+all sixteen paths. Remove deletes Iran first, then offers optional exit cleanup.
 Updating the menu does not adopt or overwrite existing standalone trial units.
+
+Existing eight-link pairs keep their saved layout. To migrate, record your ports, remove both sides during downtime and install again.
 
 ### ZIP variants
 
@@ -180,9 +198,9 @@ Updating the menu does not adopt or overwrite existing standalone trial units.
   selected release once per install on the exit using official release digests.
   No GitHub access is needed from Iran. Launch with the actual manager ZIP name.
 * For options 1–10 and 12 without downloads on either server, run
-  `python3 -I bestvpn.tunnels-v4.4.0-manager.zip build` on a connected Linux host
+  `python3 -I bestvpn.tunnels-v4.10.0-manager.zip build` on a connected Linux host
   or run `python3 -I build-offline.py` from this checkout. Transfer the resulting
-  `bestvpn.tunnels-v4.0-beta.zip` to Iran. Check its SHA256 over a trusted channel.
+  `bestvpn.tunnels-v4.10.0-offline.zip` to Iran. Check its SHA256 over a trusted channel.
   The Offline package workflow also builds this ZIP and runs loopback tests.
   Download and unpack the outer GitHub artifact once to get the executable ZIP.
 * Upstream archives are kept intact: [Molehill](https://github.com/NIyueeE/molehill),
@@ -206,7 +224,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/Raraman010070/bestvpn.tunnel
 Offline: transfer the offline ZIP to `/root/` on Iran with WinSCP (do not
 extract it). Then run:
 ```bash
-python3 -I /root/bestvpn.tunnels-v4.0-beta.zip
+python3 -I /root/bestvpn.tunnels-v4.10.0-offline.zip
 ```
 
 Add `verify` to that command to check bundled file checksums without

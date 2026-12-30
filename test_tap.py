@@ -21,7 +21,7 @@ class TestTap(unittest.TestCase):
     def test_roles(self):
         for i in tap.LINKS:
             for server in (False,True):
-                cfg=tap.config(dict(link=27001,de='192.0.2.2'),i,server,'fingerprint')
+                cfg=tap.config(dict(ir="192.0.2.1",link=27001,de='192.0.2.2'),i,server,'fingerprint')
                 self.assertIn('data-ciphers AES-256-GCM\n',cfg)
                 self.assertIn(f' {27000+i}\n',cfg)
                 self.assertIn('peer-fingerprint fingerprint',cfg)

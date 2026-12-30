@@ -2,18 +2,18 @@
 import os, subprocess, sys, tempfile, zipfile, hashlib, runpy
 from pathlib import Path
 if sys.argv[1:] not in ([],['--no-menu'],['verify'],['build']):
-    sys.exit('Usage: python3 -I bestvpn.tunnels-v4.0-beta.zip [verify|--no-menu|build]')
+    sys.exit('Usage: python3 -I bestvpn.tunnels-v4.10.0-offline.zip [verify|--no-menu|build]')
 os.umask(0o077)
 with tempfile.TemporaryDirectory() as root, zipfile.ZipFile(sys.argv[0]) as z:
     d=Path(root)
     for name in ('install.sh','bestvpn.tunnels','tcp-pilot.py','tlswrapper.py','tlswrapper-v4.1.1.bundle',
-                 'atlax-multi.bundle','reverse.py','tap.py','fou.py','sstp.py','build-offline.py','README.md','README-v3.2.md',
+                 'atlax-multi.bundle','reverse.py','tap.py','fou.py','sstp.py','realm.py','steady.py','steady.bin','steady-LICENSE','xhttp.py','xhttp.bin','xhttp-LICENSE','orbien.py','orbien.bin','orbien-LICENSE','nps.py','nps.bin','nps-LICENSE','build-offline.py','README.md','README-v3.2.md',
                  'ATLAX-TESTS.txt','atlax-multi-source.tar.gz','__main__.py'):
         (d/name).write_bytes(z.read(name))
     if sys.argv[1:]==['build']:
         subprocess.run([sys.executable,'-I',str(d/'build-offline.py')],check=True)
         import shutil
-        shutil.copyfile(d/'bestvpn.tunnels-v4.0-beta.zip','bestvpn.tunnels-v4.0-beta.zip')
+        shutil.copyfile(d/'bestvpn.tunnels-v4.10.0-offline.zip','bestvpn.tunnels-v4.10.0-offline.zip')
         sys.exit(0)
     mod=runpy.run_path(str(d/'reverse.py'))
     files=[f'archives/{v[2]}' for v in mod['RELEASES'].values()]

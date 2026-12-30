@@ -134,6 +134,7 @@ def paint(text,code):
 
 
 def option(n, label, note="", color=96):
+    if label.endswith('(China)'):color='38;5;208'
     print(paint(f'   {n:>2}  {label:<32} ',color)+note)
 
 
@@ -601,7 +602,7 @@ def reverse_menu(n):
         raise RuntimeError('Unexpected reverse manager revision')
     return runpy.run_path(str(path))['menu'](n,ask_entry)
 
-TAP_HASH='e12fa522e1fd32723942e1eb1c2711c3e8ae83561d7ac9b8a838873264beca9d'
+TAP_HASH='d63f06c7e61ea767c5edac45c6655b5684398affce65926ac0d2cb5c7679ebfb'
 def tap_menu(tun=False):
     path=library()/(TAP_HASH+'.py')
     if digest(path)!=TAP_HASH:
@@ -615,17 +616,57 @@ def fou_menu():
         raise RuntimeError('Unexpected FOU manager revision')
     return runpy.run_path(str(path))['menu'](ask_entry)
 
-SSTP_HASH='b522e8c3beabefea6d181e8fce74acadb5fabf14abeb4208f0c07f2aa512091a'
+SSTP_HASH='94acd011f866579888ed994dd2bdb81bf51ba86f1bdb6aad5e30030aaefe56ee'
 def sstp_menu():
     path=library()/(SSTP_HASH+'.py')
     if digest(path)!=SSTP_HASH:
         raise RuntimeError('Unexpected SSTP manager revision')
     return runpy.run_path(str(path))['menu'](ask_entry)
 
+REALM_HASH='69cba7094788ed3c04ca8d4578637c4ee0d074537f60cfb64f50e300035658fe'
+def realm_menu():
+    path=library()/(REALM_HASH+'.py')
+    if digest(path)!=REALM_HASH:
+        raise RuntimeError('Unexpected REALM manager revision')
+    return runpy.run_path(str(path))['menu'](ask_entry)
+
+STEADY_HASH='e99d8f8eadc45da211d1d054142db0e96c78b9271d0551ed682392f7840acead'
+def steady_menu():
+    path=library()/(STEADY_HASH+'.py')
+    if digest(path)!=STEADY_HASH:
+        raise RuntimeError('Unexpected STEADY manager revision')
+    return runpy.run_path(str(path))['menu'](ask_entry)
+
+XHTTP_HASH='ff68b107265dbe31333b65002342d13bc9e53d34e673fc579586e9cc41c532e9'
+def xhttp_menu():
+    path=library()/(XHTTP_HASH+'.py')
+    if digest(path)!=XHTTP_HASH:
+        raise RuntimeError('Unexpected XHTTP manager revision')
+    return runpy.run_path(str(path))['menu'](ask_entry)
+
+ORBIEN_HASH='8a3d0e76478c26a7bff1d3d4b489cb2ffebf5c51cdc16540641854c575c83eed'
+def orbien_menu():
+    path=library()/(ORBIEN_HASH+'.py')
+    if digest(path)!=ORBIEN_HASH:
+        raise RuntimeError('Unexpected ORBIEN manager revision')
+    return runpy.run_path(str(path))['menu'](ask_entry)
+
+NPS_HASH='731302b0a2f653bf58d63b7dec2ecff0c51b54b46dc2801539e8ba689a83fabf'
+def nps_menu():
+    path=library()/(NPS_HASH+'.py')
+    if digest(path)!=NPS_HASH:
+        raise RuntimeError('Unexpected NPS manager revision')
+    return runpy.run_path(str(path))['menu'](ask_entry)
+
 # Keep internal engine IDs stable for existing records and archive lookup.
-MENU_IDS={1:10,2:1,3:2,4:3,5:4,6:5,7:6,8:7,10:9,11:11,12:12}
+MENU_IDS={1:10,2:1,3:2,4:3,5:4,6:5,7:6,8:7,10:9,11:11,12:12,13:13,14:14,15:15,16:16,17:17}
 TUNNELS = {
-    12: ('OpenVPN TUN Multi-Link 8 / 20K','[TCP / RUN ON IRAN]',lambda:tap_menu(True)),
+    17: ('NPS Enhanced (China)','[Reverse TCP / TLS / Multi-Port / RUN ON IRAN]',nps_menu),
+    16: ('Orbien (China)','[Reverse TCP / mTLS / RUN ON IRAN]',orbien_menu),
+    15: ('XHTTP + REALITY Multi-Port','[TCP / RUN ON IRAN]',xhttp_menu),
+    14: ('Steady-Tun + HAProxy / 16 ready per port','[TCP / RUN ON IRAN]',steady_menu),
+    13: ('Realm + TLS Multi-Port','[TCP / RUN ON IRAN]',realm_menu),
+    12: ('OpenVPN TUN Multi-Link 16 / 20K','[TCP / RUN ON IRAN]',lambda:tap_menu(True)),
     11: ('SSTP Multi-Link 8 TCP / 20K','[RUN ON IRAN]',sstp_menu),
     10: ('Personal FOU + IPIP','[UDP LINK / RUN ON IRAN]',fou_menu),
     9: ('OpenVPN TAP 8-Link Multi-Port','[RUN ON IRAN]',tap_menu),
@@ -675,6 +716,51 @@ def managed_links(root=Path('/')):
     for folder in (root/'opt').glob('tw-trial-*'):
         if re.fullmatch(r'tw-trial-[0-9]+',folder.name):
             sources.append((2,folder.name,folder/'private/owner'))
+    realm=etc/'bvpn-realm/pair.json'
+    if realm.is_file() and not realm.is_symlink():
+        try:
+            rc=json.loads(realm.read_text())
+            if rc['side']=='entry':
+                for i in range(len(rc['ports'])):
+                    yield 13,'bvpn-realm',str(ipaddress.IPv4Address(rc['de'])),int(rc['link'])+i
+        except (OSError,ValueError,TypeError,KeyError):
+            yield 13,'bvpn-realm',None,None
+    xhttp=etc/'bvpn-xhttp/pair.json'
+    if xhttp.is_file() and not xhttp.is_symlink():
+        try:
+            rc=json.loads(xhttp.read_text())
+            if rc['side']=='entry':
+                for i in range(1):
+                    yield 15,'bvpn-xhttp',str(ipaddress.IPv4Address(rc['de'])),int(rc['link'])+i
+        except (OSError,ValueError,TypeError,KeyError):
+            yield 15,'bvpn-xhttp',None,None
+    orbien=etc/'bvpn-orbien/pair.json'
+    if orbien.is_file() and not orbien.is_symlink():
+        try:
+            rc=json.loads(orbien.read_text())
+            if rc['side']=='entry':
+                for i in range(1):
+                    yield 16,'bvpn-orbien',str(ipaddress.IPv4Address(rc['de'])),int(rc['link'])+i
+        except (OSError,ValueError,TypeError,KeyError):
+            yield 16,'bvpn-orbien',None,None
+    nps=etc/'bvpn-nps/pair.json'
+    if nps.is_file() and not nps.is_symlink():
+        try:
+            rc=json.loads(nps.read_text())
+            if rc['side']=='entry':
+                for i in range(1):
+                    yield 17,'bvpn-nps',str(ipaddress.IPv4Address(rc['de'])),int(rc['link'])+i
+        except (OSError,ValueError,TypeError,KeyError):
+            yield 17,'bvpn-nps',None,None
+    steady=etc/'bvpn-steady/pair.json'
+    if steady.is_file() and not steady.is_symlink():
+        try:
+            rc=json.loads(steady.read_text())
+            if rc['side']=='entry':
+                for i in range(len(rc['ports'])):
+                    yield 14,'bvpn-steady',str(ipaddress.IPv4Address(rc['de'])),int(rc['link'])+i
+        except (OSError,ValueError,TypeError,KeyError):
+            yield 14,'bvpn-steady',None,None
     sstp=etc/'bvpn-sstp/pair.json'
     if sstp.is_file() and not sstp.is_symlink():
         try:
@@ -692,7 +778,10 @@ def managed_links(root=Path('/')):
             try:
                 cfg=json.loads(pair.read_text())
                 peer=str(ipaddress.IPv4Address(cfg['de']))
-                for i in range(8):
+                count=cfg.get('links',8)
+                if type(count) is not int or count not in (8,16 if n==12 else 8):
+                    raise ValueError('Unexpected link count')
+                for i in range(count):
                     yield n,f'{prefix}@{i+1}',peer,int(cfg['link'])+i
             except (OSError,ValueError,TypeError,KeyError):
                 yield n,prefix,None,None
@@ -727,7 +816,7 @@ def managed_links(root=Path('/')):
 def link_pids():
     out=sp.check_output(['systemctl','list-units','--type=service','--state=running',
                          '--no-legend','--plain','--no-pager','tcp-pilot.service',
-                         'tw-trial-*.service','atlax-multi.service','bestvpn-*-entry.service','bvpn-tap@*.service','bvpn-tun@*.service','bvpn-sstp@*.service'],
+                         'tw-trial-*.service','atlax-multi.service','bestvpn-*-entry.service','bvpn-tap@*.service','bvpn-tun@*.service','bvpn-steady.service','bvpn-xhttp.service','bvpn-orbien.service','bvpn-nps.service','bvpn-realm.service','bvpn-sstp@*.service'],
                         text=True,timeout=3,stderr=sp.DEVNULL)
     units=[line.split()[0] for line in out.splitlines() if line.strip()]
     if not units:
@@ -776,7 +865,7 @@ def established_links(records,owners):
         for pid in re.findall(r'pid=(\d+)',proc):
             matches.add((int(pid),peer,local_port,remote_port))
     return {u for n,u,peer,link in records for pid,addr,src,dst in matches
-            if pid in owners.get(u,()) and peer==addr and link==(dst if n<=2 or n in (9,11,12) else src)}
+            if pid in owners.get(u,()) and peer==addr and link==(dst if n<=2 or n in (9,11,12,13,14,15) else src)}
 
 
 def show_links():
@@ -807,6 +896,9 @@ def show_links():
         if not peer:
             print('  Check configuration:',unit)
             continue
+        if n in (13,15) and unit in owners and unit not in live and (n,peer) not in shown:
+            print('  '+TUNNELS[n][0]+' | Exit IPv4 '+peer+' | running, no current TCP sessions')
+            shown.add((n,peer))
         if unit not in live or (n,peer) in shown:
             continue
         shown.add((n,peer))
@@ -814,9 +906,42 @@ def show_links():
         print('  Active tunnel: '+label+'   |   Exit IPv4: '+peer+'   [TCP CONNECTED]')
     if not shown:
         print('  Active tunnel: --   |   Exit IPv4: --   [NOT CONNECTED]')
+    warned=set()
     for n,unit,peer,link in sorted(rows):
-        if peer and unit not in live and unit in owners:
+        if n not in (13,15) and unit not in warned and peer and unit not in live and unit in owners:
+            warned.add(unit)
             print('  '+unit+' running | No established link detected')
+
+
+def exit_target(n,etc=Path('/etc'),opt=Path('/opt')):
+    if n==2:
+        for folder in sorted(opt.glob('tw-trial-*')):
+            if not re.fullmatch('tw-trial-[0-9]+',folder.name):continue
+            base=folder/'private'
+            if not (base/'owner').is_file():continue
+            a=(base/'owner').read_text().split()
+            if a[:2]==['tlswrapper-trial-v1','entry']:
+                return a[3],int((base/'ssh').read_text()) if (base/'ssh').is_file() else 22
+        raise RuntimeError('No entry record')
+    records={1:'tcp-pilot/settings.json',3:'atlax-multi/config.json',9:'bvpn-tap/pair.json',
+             10:'bestvpn-fou/pair.json',11:'bvpn-sstp/pair.json',12:'bvpn-tun/pair.json',13:'bvpn-realm/pair.json',14:'bvpn-steady/pair.json',15:'bvpn-xhttp/pair.json',16:'bvpn-orbien/pair.json',17:'bvpn-nps/pair.json'}
+    for idx,tag in enumerate(('molehill','frp','chisel','gost'),4):
+        records[idx]='bestvpn-'+tag+'-entry/pair.json'
+    c=json.loads((etc/records[n]).read_text())
+    if n==11:c=c['pair']
+    return c['germany' if n==3 else 'de'],int(c.get('ssh_port',c.get('ssh',22)))
+
+def push_exit_manager(n):
+    import base64,zlib,shlex
+    host,port=exit_target(n)
+    host=str(ipaddress.IPv4Address(host))
+    if not 1<=port<=65535:raise ValueError('Invalid SSH port')
+    data=zlib.decompress(base64.b64decode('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'))
+    print('Installing bestvpn.exit on',host,'via SSH. A second password prompt is possible.',flush=True)
+    loader="import sys; d=sys.stdin.buffer.read(); exec(compile(d,'bestvpn.exit','exec'),dict(__name__='__main__',PAYLOAD=d))"
+    sp.run(['ssh','-4','-T','-p',str(port),'-o','ConnectTimeout=12','-o','ClearAllForwardings=yes',
+            '-o','ForwardAgent=no','-o','StrictHostKeyChecking=yes','root@'+host,
+            '/usr/bin/python3 -I -c '+shlex.quote(loader)],input=data,check=True,timeout=120)
 
 
 def main():
@@ -826,18 +951,18 @@ def main():
         raise RuntimeError('Run as root on the entry host.')
     while True:
         ENTRY_IP=detect_entry()
-        heading('v4.4.0 beta   /   Tunnels')
+        heading('v4.10.0 beta   /   Tunnels')
         print('  Iran IPv4:',ENTRY_IP or 'enter manually (no unique public address detected)')
         show_links()
         print('  Install the offline package on the IRAN host for all options.')
-        for slot in range(1,13):
+        for slot in range(1,18):
             if slot==9:
                 status=ping_status()
                 label={'enabled':'closing ping','disabled':'enable ping'}.get(status,'toggle ping')
                 option(slot,label,f'[LOCAL IPv4 replies: {status}]',93)
             else:
                 n=MENU_IDS[slot]
-                option(slot,*TUNNELS[n][:2],{1:91,2:92,3:94,4:93,5:95,6:96,7:97,9:92,10:94,11:96,12:92}[n])
+                option(slot,*TUNNELS[n][:2],{1:91,2:92,3:94,4:93,5:95,6:96,7:97,9:92,10:94,11:96,12:92,13:96,14:95,15:93,16:96,17:96}[n])
         option(0,'Exit','')
         if notice:
             print(notice)
@@ -855,6 +980,10 @@ def main():
             name,_,open_menu = TUNNELS[MENU_IDS[int(selected)]]
             if open_menu():
                 notice = f'SUCCESS: {name} installed. Test your Xray profile.'
+                try:
+                    push_exit_manager(MENU_IDS[int(selected)])
+                except (Exception,KeyboardInterrupt) as e:
+                    notice += ' Exit manager not confirmed. Use standalone ZIP on exit. '+str(e)
         except (ValueError, RuntimeError, OSError, sp.SubprocessError) as exc:
             print('Error:', exc)
 
