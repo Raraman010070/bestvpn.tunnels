@@ -651,7 +651,7 @@ def atlax_menu():
         ask('Press Enter to continue')
 
 
-REVERSE_HASH='7e2b4078a99c22d5e93fc1563f7a0d362ea2a75d3279806920e82e83ea1abf33'
+REVERSE_HASH='6a7e666e5197de3cf4ab9747b4cec544348c2aac264c1463e6abd095dc006a2b'
 def reverse_menu(n):
     path=Path('/usr/local/lib/bestvpn.tunnels')/(REVERSE_HASH+'.py')
     if digest(path)!=REVERSE_HASH:
@@ -726,7 +726,7 @@ TUNNELS = {
     11: ('SSTP Multi-Link 8 TCP / 20K','[RUN ON IRAN]',sstp_menu),
     10: ('Personal FOU + IPIP','[UDP LINK / RUN ON IRAN]',fou_menu),
     9: ('OpenVPN TAP 8-Link Multi-Port','[RUN ON IRAN]',tap_menu),
-    4: ('Molehill Reverse TCP', '[RUN ON IRAN]', lambda: reverse_menu(4)),
+    4: ('Molehill Reverse TCP Multi-Port', '[RUN ON IRAN]', lambda: reverse_menu(4)),
     5: ('FRP Reverse TCP', '[RUN ON IRAN]', lambda: reverse_menu(5)),
     6: ('Chisel Reverse TCP', '[RUN ON IRAN]', lambda: reverse_menu(6)),
     7: ('GOST 64-Link TCP + TLS', '[RUN ON IRAN]', lambda: reverse_menu(7)),
@@ -1009,7 +1009,7 @@ def main():
         ENTRY_IP=detect_entry()
         if LOCAL_IP:ENTRY_IP=lookup_public(LOCAL_IP)
         if LOCAL_IP:print('  Local IPv4:',LOCAL_IP,'| NAT | verify public IP and port mapping')
-        heading('v4.10.1 beta   /   Tunnels')
+        heading('v4.10.2 beta   /   Tunnels')
         print('  Iran IPv4:',ENTRY_IP or 'enter manually (no unique public address detected)')
         show_links()
         print('  Install the offline package on the IRAN host for all options.')

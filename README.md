@@ -1,4 +1,7 @@
-# bestvpn.tunnels · v4.10.1 beta
+# bestvpn.tunnels · v4.10.2 beta
+
+### Option 5 · Molehill Multi-Port
+Choose 5 then 1 on Iran. Enter 1–64 unique TCP ports from 1024 through 65535, for example 29630,17490. Each maps to the same loopback port on the exit. Reserve a separate control port (default 45171). The data pool setting stays at 8. Existing single-port pairs keep their configuration. To change the list, remove the managed Molehill pair and install it again during a maintenance window.
 
 ### NAT and direct IPv4
 The menu proposes the routed public IPv4 when assigned locally. For private or shared IPv4 routes it tries HTTPS via curl on that source (icanhazip.com, api.ipify.org, checkip.amazonaws.com). Those services see the outbound IP. Enter accepts the suggestion. Override with the actual public address if necessary. New installs use the local source towards the exit for listening and retain the public IP for peer access. Use a stable 1:1 NAT mapping. Ensure inbound user ports, and the link port on reverse tunnels, reach the machine at the same port numbers. FOU requires UDP forwarding. No inbound mapping can be inferred from outbound HTTPS. Asymmetric NAT, dynamic leases, multiple gateways and provider filtering may require provider setup. Existing services keep their original configuration.
@@ -64,7 +67,7 @@ IPv4 replies with `sysctl -w net.ipv4.icmp_echo_ignore_all=0`.
 
 | Menu | Engine | Transport | Default link TCP |
 | --- | --- | --- | --- |
-| 5 | Molehill 1.0.0 | Noise control, TCP pool of 8 | 45171 |
+| 5 | Molehill 1.0.0 Multi-Port | Noise control, TCP pool of 8 | 45171 |
 | 6 | FRP 0.72.1 | TCP + TLS, token | 7000 |
 | 7 | Chisel 1.13.1 | SSH over WebSocket, pinned fingerprint | 7000 |
 | 8 | GOST 3.3.3 | 64 reverse TCP links, authenticated Relay + TLS | 7001 |
@@ -74,7 +77,7 @@ systemd, useradd, OpenSSL, Python 3.10+ and ssh on the entry, SSH root access
 to a trusted exit with Python 3.10+ and systemd. The manager uses the exit as
 a trusted software source when local archives are absent. Verify its SSH host
 key before entering credentials. SSH may prompt more than once.
-Each engine manages one pair. Options 5–7 take one public TCP port (1024–65535). Select a free
+Each engine manages one pair. Options 6–7 take one public TCP port (1024–65535). Select a free
 link port for each pair. Restrict link ingress to the exit IP, especially for
 GOST whose authenticated relay allows binding. Open the public TCP port for
 users and limit public access to the exit inbound separately.
@@ -201,9 +204,9 @@ Existing eight-link pairs keep their saved layout. To migrate, record your ports
   selected release once per install on the exit using official release digests.
   No GitHub access is needed from Iran. Launch with the actual manager ZIP name.
 * For options 1–10 and 12 without downloads on either server, run
-  `python3 -I bestvpn.tunnels-v4.10.1-manager.zip build` on a connected Linux host
+  `python3 -I bestvpn.tunnels-v4.10.2-manager.zip build` on a connected Linux host
   or run `python3 -I build-offline.py` from this checkout. Transfer the resulting
-  `bestvpn.tunnels-v4.10.1-offline.zip` to Iran. Check its SHA256 over a trusted channel.
+  `bestvpn.tunnels-v4.10.2-offline.zip` to Iran. Check its SHA256 over a trusted channel.
   The Offline package workflow also builds this ZIP and runs loopback tests.
   Download and unpack the outer GitHub artifact once to get the executable ZIP.
 * Upstream archives are kept intact: [Molehill](https://github.com/NIyueeE/molehill),
@@ -227,7 +230,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/Raraman010070/bestvpn.tunnel
 Offline: transfer the offline ZIP to `/root/` on Iran with WinSCP (do not
 extract it). Then run:
 ```bash
-python3 -I /root/bestvpn.tunnels-v4.10.1-offline.zip
+python3 -I /root/bestvpn.tunnels-v4.10.2-offline.zip
 ```
 
 Add `verify` to that command to check bundled file checksums without

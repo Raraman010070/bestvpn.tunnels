@@ -64,9 +64,12 @@ def user_ports(c):
     return c.get('ports',[c['port']])
 
 def parse_gost_ports(raw):
-    parts=[field.strip() for field in raw.split(',')]
-    if len(parts)>GOST_LINKS or any(not re.fullmatch('[0-9]{1,5}',x) for x in parts):
-        raise ValueError('Enter 1-64 comma-separated TCP ports, e.g. 41680,42760.')
+    return parse_ports(raw,GOST_LINKS)
+
+def parse_ports(raw,limit=64):
+    parts=[field.strip() for field in raw.replace('،',',').split(',')]
+    if len(parts)>limit or any(not re.fullmatch('[0-9]{1,5}',x) for x in parts):
+        raise ValueError(f'Enter 1-{limit} comma-separated TCP ports, e.g. 41680,42760.')
     ports=list(map(int,parts))
     if any(not 1024<=x<=65535 for x in ports):
         raise ValueError('Use ports 1024-65535')
@@ -96,11 +99,12 @@ def configs(n,c,d):
     token=secrets.token_hex(32)
     server,client={},{}
     if n==4:
+        public=user_ports(c)
         sk,pk=keypair(d/'engine')
         ck,cp=keypair(d/'engine')
         server['server.toml']=f"""[server]
 default_token = "{token}"
-allow_ports = ["{p}"]
+allow_ports = {json.dumps(list(map(str,public)))}
 [server.control]
 bind_addr = "0.0.0.0:{link}"
 [server.noise]
@@ -117,9 +121,12 @@ tunnels = 8
 [client.noise]
 private_key = "{ck}"
 public_key = "{pk}"
-[client.services.xray]
-local_addr = "127.0.0.1:{p}"
-remote_bind_addr = "0.0.0.0:{p}"
+"""
+        for port in public:
+            service='xray' if len(public)==1 else f'xray_{port}'
+            client['client.toml']+=f"""[client.services.{service}]
+local_addr = "127.0.0.1:{port}"
+remote_bind_addr = "0.0.0.0:{port}"
 """
         a,b='--server server.toml','--client client.toml'
     elif n==5:
@@ -403,8 +410,8 @@ def install(n,entry_prompt=None):
     de=str(ipaddress.IPv4Address(input('Exit IPv4 > ').strip()))
     if ir==de:
         raise ValueError('Hosts must differ')
-    ports=(parse_gost_ports(input('User TCP port(s) [e.g. 41680,42760] > '))
-           if n==7 else [get_port('User TCP port')])
+    ports=(parse_ports(input('User TCP port(s) [e.g. 41680,42760] > '))
+           if n in (4,7) else [get_port('User TCP port')])
     p=ports[0]
     link=get_port(f'Link TCP port [{45171 if n==4 else 7001 if n==7 else 7000}]',
                   45171 if n==4 else 7001 if n==7 else 7000)
@@ -420,8 +427,9 @@ def install(n,entry_prompt=None):
     ssh=int(raw)
     c=dict(number=n,port=p,link=link,ir=ir,de=de,ssh=ssh,pair=secrets.token_hex(16))
     name=RELEASES[n][2]
-    if n==7:
+    if n in (4,7):
         c['ports']=ports
+    if n==7:
         c['gost_ports']=gost_ports(ports,link)
         print('GOST: 64 reverse TLS links, round robin. Keep loopback ports private.')
     cache=ARCHIVES/name
@@ -463,7 +471,7 @@ def install(n,entry_prompt=None):
     print('[6/6] Waiting for entry listener...',flush=True)
     for _ in range(25):
         if listener(c):
-            print('SUCCESS: Entry engine owns the user port. Test the actual Xray profile now.')
+            print('SUCCESS: Entry engine owns all requested user ports. Test the actual Xray profile now.')
             return True
         time.sleep(1)
     raise RuntimeError('User listener not confirmed. Inspect logs on both hosts and link firewall.')
@@ -472,7 +480,7 @@ def menu(n,entry_prompt=None):
     os.umask(0o077)
     while True:
         d,path,u=names(n,'entry')
-        print('\n'+LABELS[n]+' | Reverse TCP | Run on Iran')
+        print('\n'+LABELS[n]+(' Multi-Port' if n==4 else '')+' | Reverse TCP | Run on Iran')
         print('1 Install pair   2 Status   3 Restart   4 Stop   5 Start   6 Logs   7 Remove pair   0 Back')
         choice=input('Choice > ').strip()
         if choice=='0':
