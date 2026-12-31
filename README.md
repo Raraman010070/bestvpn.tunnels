@@ -1,6 +1,8 @@
-# bestvpn.tunnels · v4.10.2 beta
+# bestvpn.tunnels · v4.10.3 beta
 
 ### Option 5 · Molehill Multi-Port
+
+Setup reports pending TCP ports for up to 120 seconds. If no user port is registered after 55 seconds while the control listener is up, setup retries the new exit service once. Partial registration does not trigger a restart. Verify each client after setup.
 Choose 5 then 1 on Iran. Enter 1–64 unique TCP ports from 1024 through 65535, for example 29630,17490. Each maps to the same loopback port on the exit. Reserve a separate control port (default 45171). The data pool setting stays at 8. Existing single-port pairs keep their configuration. To change the list, remove the managed Molehill pair and install it again during a maintenance window.
 
 ### NAT and direct IPv4
@@ -204,9 +206,9 @@ Existing eight-link pairs keep their saved layout. To migrate, record your ports
   selected release once per install on the exit using official release digests.
   No GitHub access is needed from Iran. Launch with the actual manager ZIP name.
 * For options 1–10 and 12 without downloads on either server, run
-  `python3 -I bestvpn.tunnels-v4.10.2-manager.zip build` on a connected Linux host
+  `python3 -I bestvpn.tunnels-v4.10.3-manager.zip build` on a connected Linux host
   or run `python3 -I build-offline.py` from this checkout. Transfer the resulting
-  `bestvpn.tunnels-v4.10.2-offline.zip` to Iran. Check its SHA256 over a trusted channel.
+  `bestvpn.tunnels-v4.10.3-offline.zip` to Iran. Check its SHA256 over a trusted channel.
   The Offline package workflow also builds this ZIP and runs loopback tests.
   Download and unpack the outer GitHub artifact once to get the executable ZIP.
 * Upstream archives are kept intact: [Molehill](https://github.com/NIyueeE/molehill),
@@ -230,7 +232,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/Raraman010070/bestvpn.tunnel
 Offline: transfer the offline ZIP to `/root/` on Iran with WinSCP (do not
 extract it). Then run:
 ```bash
-python3 -I /root/bestvpn.tunnels-v4.10.2-offline.zip
+python3 -I /root/bestvpn.tunnels-v4.10.3-offline.zip
 ```
 
 Add `verify` to that command to check bundled file checksums without

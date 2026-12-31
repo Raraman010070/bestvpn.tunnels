@@ -16,8 +16,8 @@ main() {
     local sstp_hash=3cc3c6732b7197bcba74046a8b44b55de68eb9e6b4c3c7b6b4317830c9886112
     local fou_hash=6580a606648095d216a3683fc85a76c9b8944ee30ddfcd53095546ce19736cc8
     local tap_hash=dae154207e7694bb91d5559779ccd242afb1c5fe06fc75364d702aacde17c6fb
-    local reverse_hash=6a7e666e5197de3cf4ab9747b4cec544348c2aac264c1463e6abd095dc006a2b
-    local script_hash=ead8fc2f6f299be031d677d3c6b81cdfce4ebe4310c05d855834d50b1fd48fce
+    local reverse_hash=2e1cf3f92697d172a2fec21e8a57dff9c5072ef11bfa8cab504d36ec8f5a5692
+    local script_hash=d7797df4dfd6628b49003007b133e4cc6995646f2db31ed3537a40c9d2b0efb0
     local pilot_hash=301fb426ea185e00260f0c65708c22636a4ed823b3ca6b341957d81e04004256
     local tw_hash=e93df260caf8af7506110cc5b17917b3943e7aaeeb8c2bc630a0d53eee220df3
     local package_hash=4e2886c6a30530a958290d00b13f18abf8fc8af977a65d3a341bae79a56ae7fc
@@ -109,7 +109,7 @@ main() {
     install -m 755 "$tmp/$name" "$stage"
     mv -fT -- "$stage" "$bin"
     stage=''
-    echo "bestvpn.tunnels v4.10.2 beta installed. Open with: $name"
+    echo "bestvpn.tunnels v4.10.3 beta installed. Open with: $name"
     echo "Services only change after selecting an operation." 
     case "${1:-}" in
         --no-menu) return 0 ;;

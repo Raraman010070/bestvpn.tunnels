@@ -651,7 +651,7 @@ def atlax_menu():
         ask('Press Enter to continue')
 
 
-REVERSE_HASH='6a7e666e5197de3cf4ab9747b4cec544348c2aac264c1463e6abd095dc006a2b'
+REVERSE_HASH='2e1cf3f92697d172a2fec21e8a57dff9c5072ef11bfa8cab504d36ec8f5a5692'
 def reverse_menu(n):
     path=Path('/usr/local/lib/bestvpn.tunnels')/(REVERSE_HASH+'.py')
     if digest(path)!=REVERSE_HASH:
@@ -1009,7 +1009,7 @@ def main():
         ENTRY_IP=detect_entry()
         if LOCAL_IP:ENTRY_IP=lookup_public(LOCAL_IP)
         if LOCAL_IP:print('  Local IPv4:',LOCAL_IP,'| NAT | verify public IP and port mapping')
-        heading('v4.10.2 beta   /   Tunnels')
+        heading('v4.10.3 beta   /   Tunnels')
         print('  Iran IPv4:',ENTRY_IP or 'enter manually (no unique public address detected)')
         show_links()
         print('  Install the offline package on the IRAN host for all options.')

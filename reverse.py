@@ -357,6 +357,43 @@ def get_port(question,default=None):
         raise ValueError('Use ports 1024-65535')
     return value
 
+def molehill_ready(c):
+    wanted=set(user_ports(c))
+    unit=names(4,'entry')[2]
+    print('[6/6] Checking Molehill TCP registration for up to 120s...',flush=True)
+    start=time.monotonic()
+    report=0
+    last=None
+    retried=False
+    while True:
+        pid=sp.check_output(['systemctl','show',unit,'-p','MainPID','--value'],text=True).strip()
+        owned=set()
+        if pid.isdigit() and pid!='0':
+            output=sp.check_output(['ss','-Hlnpt'],text=True)
+            for line in output.splitlines():
+                fields=line.split()
+                if len(fields)>=5 and 'pid='+pid+',' in line:
+                    port=fields[3].rsplit(':',1)[-1]
+                    if port.isdecimal():
+                        owned.add(int(port))
+        missing=sorted(wanted-owned)
+        control=c['link'] in owned
+        elapsed=int(time.monotonic()-start)
+        if elapsed>=report or last!=(control,missing):
+            print(f"{elapsed}s | control listening={control} | ready {len(wanted)-len(missing)}/{len(wanted)} | pending {missing}",flush=True)
+            report=elapsed+10
+            last=(control,missing)
+        if control and not missing:
+            print('SUCCESS: Molehill owns all requested TCP ports. Test your profiles now.')
+            return True
+        if elapsed>=120:
+            raise RuntimeError(f'Molehill timeout. Control listening={control}, pending TCP ports {missing}. Check both service journals.')
+        if elapsed>=55 and not retried and control and not (wanted & owned):
+            print('No registrations yet. Restarting only the new Molehill exit once...',flush=True)
+            retried=True
+            call(c,'restart')
+        time.sleep(1)
+
 def listener(c):
     _,_,unit=names(c['number'],'entry')
     pid=sp.check_output(['systemctl','show',unit,'-p','MainPID','--value'],text=True).strip()
@@ -468,6 +505,8 @@ def install(n,entry_prompt=None):
                 return True
             time.sleep(1)
         raise RuntimeError(f'GOST not ready ({ready}/64 binds). Check Status and Logs on both hosts.')
+    if n==4:
+        return molehill_ready(c)
     print('[6/6] Waiting for entry listener...',flush=True)
     for _ in range(25):
         if listener(c):
