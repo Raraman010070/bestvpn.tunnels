@@ -17,7 +17,7 @@ class SSTP(unittest.TestCase):
                 s.validate(dict(self.c,**kw))
     def test_router(self):
         cfg=s.router(self.c)
-        self.assertEqual(cfg.count('maxconn 20000'),1)
+        self.assertNotIn('maxconn',cfg)
         self.assertEqual(cfg.count('server link'),16)
         for i in s.LINKS:
             for port in self.c['ports']:

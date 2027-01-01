@@ -100,7 +100,7 @@ class Dashboard(unittest.TestCase):
                      patch.object(reverse,'check_entry'),patch.object(reverse,'call',return_value=b''), \
                      patch.object(reverse,'binaries',return_value=(b'',b'')), \
                      patch.object(reverse,'deploy',return_value=({},'')), \
-                     patch.object(reverse,'gost_ready',return_value=64),patch.object(reverse,'listener',return_value=True), \
+                     patch.object(reverse,'molehill_ready',return_value=True),patch.object(reverse,'gost_ready',return_value=64),patch.object(reverse,'listener',return_value=True), \
                      patch('builtins.input',side_effect=answers) as prompts,redirect_stdout(out):
                     main()
                 self.assertEqual(prompts.call_count,len(answers))

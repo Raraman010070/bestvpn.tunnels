@@ -13,10 +13,11 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -I build-offline.py
-      - run: python3 -I bestvpn.tunnels-v4.0-beta.zip verify
+      - run: python3 -I bestvpn.tunnels-v4.10.4-offline.zip verify
+      - run: python3 -m unittest discover -p "test_*.py"
       - run: python3 test_reverse.py --live
       - uses: actions/upload-artifact@v4
         with:
           name: bestvpn-offline
-          path: bestvpn.tunnels-v4.0-beta.zip
+          path: bestvpn.tunnels-v4.10.4-offline.zip
           compression-level: 0

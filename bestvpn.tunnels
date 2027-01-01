@@ -13,7 +13,7 @@ import sys
 import time
 
 NAME = 'bestvpn.tunnels'
-HASH = '301fb426ea185e00260f0c65708c22636a4ed823b3ca6b341957d81e04004256'
+HASH='8eb143fa4d931b489b5668a15e2d06e19c4f5d7ef058fc2c8d765159d00a0a0d'
 ATLAX_HASH = 'c6559e6cf13ee30b08628c5593c891d4b566cd3a6aa4facc278a171944dbe2db'
 TW_HASH = 'e93df260caf8af7506110cc5b17917b3943e7aaeeb8c2bc630a0d53eee220df3'
 PILOT = Path('/etc/tcp-pilot/relay.py')
@@ -29,7 +29,7 @@ def digest(path):
 
 
 def engine(path):
-    if digest(path) not in (HASH,'90084870fdb80716815b94e97a8d28db533c61a159e534507d8f1f9464f9e7d4'):
+    if digest(path) not in (HASH,'90084870fdb80716815b94e97a8d28db533c61a159e534507d8f1f9464f9e7d4','301fb426ea185e00260f0c65708c22636a4ed823b3ca6b341957d81e04004256'):
         raise RuntimeError('Unexpected TCP Pilot revision. No service changes.')
     return runpy.run_path(str(path))
 
@@ -39,7 +39,7 @@ def check_pair(p, request, role):
     if not cfg or cfg.get('role') != role or any(
             cfg.get(key) != request[key] for key in ('ir', 'de', 'pair', 'link')):
         raise RuntimeError('Wrong TCP Pilot pair or role. No action taken here.')
-    if digest(PILOT) not in (HASH,'90084870fdb80716815b94e97a8d28db533c61a159e534507d8f1f9464f9e7d4') or p['UNIT'].read_text() != p['service_text'](cfg):
+    if digest(PILOT) not in (HASH,'90084870fdb80716815b94e97a8d28db533c61a159e534507d8f1f9464f9e7d4','301fb426ea185e00260f0c65708c22636a4ed823b3ca6b341957d81e04004256') or p['UNIT'].read_text() != p['service_text'](cfg):
         raise RuntimeError('Unrecognized service or relay. No changes.')
     return cfg
 
@@ -207,7 +207,7 @@ def pretty(ports):
 
 
 def run_cli(file, *args):
-    if digest(file) not in (HASH,'90084870fdb80716815b94e97a8d28db533c61a159e534507d8f1f9464f9e7d4'):
+    if digest(file) not in (HASH,'90084870fdb80716815b94e97a8d28db533c61a159e534507d8f1f9464f9e7d4','301fb426ea185e00260f0c65708c22636a4ed823b3ca6b341957d81e04004256'):
         raise RuntimeError('Unknown relay revision.')
     rc = sp.run([PYTHON, '-I', str(file), *args]).returncode
     if rc:
@@ -235,7 +235,7 @@ def setup(p, bundle):
             ('--link', 'Inter-server TCP port [auto]', p['number']),
             ('--pool', 'Ready connections 1-16 [8]', p['number']),
             ('--streams', 'Streams per TLS 1-5 [5]', p['width']),
-            ('--max-active', 'Session limit 160-8192 [Enter for auto]', p['capacity']),
+            ('--max-active', 'Session limit 160+ [Enter for auto]', p['capacity']),
             ('--tester', 'Restrict entry to one IPv4 [all]', p['ipv4']),
         ]:
             value = ask(prompt)
@@ -395,7 +395,7 @@ def manage(p, cfg):
         run_cli(PILOT, 'probe')
     elif key == '6':
         print('Recommended: auto. A manual limit disables the automatic memory budget.')
-        n = ask('auto or 160-8192 [Enter = cancel]').lower()
+        n = ask('auto or 160+ [Enter = cancel]').lower()
         if n == 'auto':
             if yes('Enable automatic capacity on BOTH hosts?'):
                 run_cli(PILOT, 'capacity', '--auto')
@@ -445,7 +445,7 @@ def pilot_menu():
                     return
                 if setup(p, bundle):
                     return True
-            elif digest(PILOT) in (p['ORIGINAL_V2'],p['ORIGINAL_21'],p['ORIGINAL_22']):
+            elif digest(PILOT) in (p['ORIGINAL_V2'],p['ORIGINAL_21'],p['ORIGINAL_22'],p['ORIGINAL_23']):
                 summary(p, cfg)
                 option(1, 'Upgrade to 2.3-beta', '')
                 option(0, 'Back', '')
@@ -455,7 +455,7 @@ def pilot_menu():
                 print('Auto capacity replaces the old cap. New streams share up to 5 per TLS link.')
                 if yes('Upgrade and restart both? Active connections will close.'):
                     run_cli(bundle, 'upgrade')
-            elif digest(PILOT) not in (HASH,'90084870fdb80716815b94e97a8d28db533c61a159e534507d8f1f9464f9e7d4'):
+            elif digest(PILOT) not in (HASH,'90084870fdb80716815b94e97a8d28db533c61a159e534507d8f1f9464f9e7d4','301fb426ea185e00260f0c65708c22636a4ed823b3ca6b341957d81e04004256'):
                 print('Unsupported or modified relay. Existing installation left unchanged.')
                 return
             elif not manage(p, cfg):
@@ -651,14 +651,14 @@ def atlax_menu():
         ask('Press Enter to continue')
 
 
-REVERSE_HASH='2e1cf3f92697d172a2fec21e8a57dff9c5072ef11bfa8cab504d36ec8f5a5692'
+REVERSE_HASH='0930aeeeb42aac1b23a0e3c1584e038284ba0cffbb25f83c0bdc858b04ef4df6'
 def reverse_menu(n):
     path=Path('/usr/local/lib/bestvpn.tunnels')/(REVERSE_HASH+'.py')
     if digest(path)!=REVERSE_HASH:
         raise RuntimeError('Unexpected reverse manager revision')
     return runpy.run_path(str(path))['menu'](n,ask_entry)
 
-TAP_HASH='dae154207e7694bb91d5559779ccd242afb1c5fe06fc75364d702aacde17c6fb'
+TAP_HASH='00fb3d66243c5c8fb42bb1033123b4d1ca4949cc15410af1e0e6e752a0e8b009'
 def tap_menu(tun=False):
     path=library()/(TAP_HASH+'.py')
     if digest(path)!=TAP_HASH:
@@ -672,42 +672,42 @@ def fou_menu():
         raise RuntimeError('Unexpected FOU manager revision')
     return runpy.run_path(str(path))['menu'](ask_entry)
 
-SSTP_HASH='3cc3c6732b7197bcba74046a8b44b55de68eb9e6b4c3c7b6b4317830c9886112'
+SSTP_HASH='c16aea387b25559895edd88f02ca4d440298b43be2ee263e71db13066414c1c2'
 def sstp_menu():
     path=library()/(SSTP_HASH+'.py')
     if digest(path)!=SSTP_HASH:
         raise RuntimeError('Unexpected SSTP manager revision')
     return runpy.run_path(str(path))['menu'](ask_entry)
 
-REALM_HASH='ea88c960cd85b2b891d268841af5f322b33448a782eacf1fa695f870b29708d7'
+REALM_HASH='998331050e4bb3729839afc94819755d511ed8a9e6a991363c1fd7d819597b98'
 def realm_menu():
     path=library()/(REALM_HASH+'.py')
     if digest(path)!=REALM_HASH:
         raise RuntimeError('Unexpected REALM manager revision')
     return runpy.run_path(str(path))['menu'](ask_entry)
 
-STEADY_HASH='d035e3df94c9500af243a8feff2ca111e768701ca1183263cc443938ff9a8785'
+STEADY_HASH='0bd4575c3ac0301d213b50c137182bd0574f1ff1ff5c2109252c0d603120f025'
 def steady_menu():
     path=library()/(STEADY_HASH+'.py')
     if digest(path)!=STEADY_HASH:
         raise RuntimeError('Unexpected STEADY manager revision')
     return runpy.run_path(str(path))['menu'](ask_entry)
 
-XHTTP_HASH='cc6802f9c968a3c91acc1e81f4247032a5af83ce96c19d374fac5a455920cf7a'
+XHTTP_HASH='f5f361ab34e4980558d85b90089cbc0d1ba4bf65bb2944614ae9d7a361ac6a1f'
 def xhttp_menu():
     path=library()/(XHTTP_HASH+'.py')
     if digest(path)!=XHTTP_HASH:
         raise RuntimeError('Unexpected XHTTP manager revision')
     return runpy.run_path(str(path))['menu'](ask_entry)
 
-ORBIEN_HASH='30bc2c889e1dd019e683c847f960a2f580b859fee51d477aefc115b713ab4aa5'
+ORBIEN_HASH='d5cfa25d141df27338ce73ce70bc6626ac6d602ad6bd58e73ce2fe82b1888e95'
 def orbien_menu():
     path=library()/(ORBIEN_HASH+'.py')
     if digest(path)!=ORBIEN_HASH:
         raise RuntimeError('Unexpected ORBIEN manager revision')
     return runpy.run_path(str(path))['menu'](ask_entry)
 
-NPS_HASH='4fe5a9ada4e42542de8457298b0f026f8f1478f4ff5f94810786ab3eb447bc7c'
+NPS_HASH='b75be838ae9c5c7daba0a7b1d69a79ffbc83acb4d398c94aa90d8d447c548c5d'
 def nps_menu():
     path=library()/(NPS_HASH+'.py')
     if digest(path)!=NPS_HASH:
@@ -722,8 +722,8 @@ TUNNELS = {
     15: ('XHTTP + REALITY Multi-Port','[TCP / RUN ON IRAN]',xhttp_menu),
     14: ('Steady-Tun + HAProxy / 16 ready per port','[TCP / RUN ON IRAN]',steady_menu),
     13: ('Realm + TLS Multi-Port','[TCP / RUN ON IRAN]',realm_menu),
-    12: ('OpenVPN TUN Multi-Link 16 / 20K','[TCP / RUN ON IRAN]',lambda:tap_menu(True)),
-    11: ('SSTP Multi-Link 8 TCP / 20K','[RUN ON IRAN]',sstp_menu),
+    12: ('OpenVPN TUN 16-Link Auto Capacity','[TCP / RUN ON IRAN]',lambda:tap_menu(True)),
+    11: ('SSTP 8-Link TCP Auto Capacity','[RUN ON IRAN]',sstp_menu),
     10: ('Personal FOU + IPIP','[UDP LINK / RUN ON IRAN]',fou_menu),
     9: ('OpenVPN TAP 8-Link Multi-Port','[RUN ON IRAN]',tap_menu),
     4: ('Molehill Reverse TCP Multi-Port', '[RUN ON IRAN]', lambda: reverse_menu(4)),
@@ -1009,7 +1009,7 @@ def main():
         ENTRY_IP=detect_entry()
         if LOCAL_IP:ENTRY_IP=lookup_public(LOCAL_IP)
         if LOCAL_IP:print('  Local IPv4:',LOCAL_IP,'| NAT | verify public IP and port mapping')
-        heading('v4.10.3 beta   /   Tunnels')
+        heading('v4.10.4 beta   /   Tunnels')
         print('  Iran IPv4:',ENTRY_IP or 'enter manually (no unique public address detected)')
         show_links()
         print('  Install the offline package on the IRAN host for all options.')

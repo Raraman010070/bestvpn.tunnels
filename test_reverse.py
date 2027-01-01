@@ -37,7 +37,7 @@ def test(n,live,root,multi=False):
         if live:
             name=r.RELEASES[n][2]
             import zipfile
-            with zipfile.ZipFile('bestvpn.tunnels-v4.0-beta.zip') as archive:
+            with zipfile.ZipFile('bestvpn.tunnels-v4.10.4-offline.zip') as archive:
                 pair=r.binaries(n,archive.read('archives/'+name))
             for d,data in zip((entry,exitdir),pair):
                 (d/'engine').write_bytes(data)

@@ -44,6 +44,7 @@ CONTROL = 'control.sock'
 DNS = 'relay.tcp-pilot.internal'
 CHUNK = 32768
 VERSION = '2.3-beta'
+ORIGINAL_23 = '301fb426ea185e00260f0c65708c22636a4ed823b3ca6b341957d81e04004256'
 ORIGINAL_22 = '86f17ff28777978d57b8054808254f9fa21938dc8de815d888b70cecce88af18'
 ORIGINAL_21 = 'cf330458ba348f05ad334bfb8bc0d30d3985556ff7e5d3dfbfd6369bb28df4e5'
 HELPER_HASH = '4a07317da56370e889d375d8f15c67c16814f2f527545ac66b1167262be42ba5'
@@ -64,9 +65,10 @@ def number(value):
 
 
 def capacity(value):
-    n = number(value)
-    if not 160 <= n <= 8192:
-        raise ValueError('Choose a total limit between 160 and 8192')
+    s = str(value).strip()
+    if not s.isdecimal() or int(s) < 160:
+        raise ValueError('Choose a total limit of at least 160')
+    n = int(s)
     return n
 
 
@@ -105,8 +107,9 @@ def worker_count(pool):
 
 
 def suggested_limit():
-    # Hard guard. Admission dynamically computes a lower budget on each host.
-    return 8192
+    # Scale with visible resources; live admission still reserves memory.
+    cpu, _, total = resources(with_total=True)
+    return max(160, min(cpu * 2048, total * 2 // 3))
 
 
 def select_limit(request):
@@ -258,7 +261,7 @@ class Admission:
         self.last = clock()
         self.limit = 0
         self.reason = ''
-        self.tick(0,capacity(cfg.get('max_active',8192)))
+        self.tick(0,capacity(cfg.get('max_active') or suggested_limit()))
 
     def tick(self, used, ceiling):
         now = clock()
@@ -843,8 +846,8 @@ class Pilot:
 
     async def accept(self, r, w, size=None):
         # Parent enforces the shared budget before dispatching to any child.
-        limit = self.max_active+32 if self.server else (self.budget.limit if size is None else 8192)
-        if self.active >= limit:
+        limit = self.max_active+32 if self.server else (self.budget.limit if size is None else None)
+        if limit is not None and self.active >= limit:
             self.stats['busy'] += 1
             w.transport.abort()
             return
@@ -974,7 +977,6 @@ class Child:
     def __init__(self,channel,core,cfg,creds,pool):
         self.channel=channel
         self.pilot=core['Pilot'](cfg,creds)
-        self.pilot.max_active=8192  # Parent owns the shared live cap, including increases.
         self.pilot.samples=Replies(maxlen=200)
         self.pilot.ports=set(cfg['ports'])
         self.pool=pool
@@ -1397,7 +1399,7 @@ TimeoutStopSec=10
 RuntimeDirectory={NAME}
 RuntimeDirectoryMode=0700
 UMask=0077
-LimitNOFILE=32768
+LimitNOFILE=262144
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
@@ -1622,9 +1624,9 @@ def override(n):
 
 def old_files(cfg, previous):
     digest = hashlib.sha256(previous).hexdigest()
-    files = {UNIT: service_text(cfg).replace('LimitNOFILE=32768','LimitNOFILE=8192').encode()}
-    if digest==ORIGINAL_22:
-        files[UNIT]=service_text(cfg).encode()
+    files = {UNIT: service_text(cfg).replace('LimitNOFILE=262144','LimitNOFILE=8192').encode()}
+    if digest in (ORIGINAL_22, ORIGINAL_23):
+        files[UNIT]=service_text(cfg).replace('LimitNOFILE=262144','LimitNOFILE=32768').encode()
     if BIN.exists() or BIN.is_symlink():
         if BIN.is_symlink() or digest != ORIGINAL_21 or cfg['role'] != 'entry':
             raise RuntimeError('Unexpected helper file.')
@@ -1658,8 +1660,8 @@ def check_upgrade(old, source, action):
         raise RuntimeError('Unexpected installation. No changes.')
     previous = (BASE/'relay.py').read_bytes()
     if previous != source:
-        if action != 'upgrade' or hashlib.sha256(previous).hexdigest() not in (ORIGINAL_V2,ORIGINAL_21,ORIGINAL_22):
-            raise RuntimeError('Expected TCP Pilot 2.0, 2.1, 2.2 or this exact release.')
+        if action != 'upgrade' or hashlib.sha256(previous).hexdigest() not in (ORIGINAL_V2,ORIGINAL_21,ORIGINAL_22,ORIGINAL_23):
+            raise RuntimeError('Expected TCP Pilot 2.0, 2.1, 2.2, original 2.3 or this exact release.')
         files = old_files(old, previous)
         if UNIT.read_bytes() != files[UNIT]:
             raise RuntimeError('Modified original service. No changes.')
@@ -2024,7 +2026,7 @@ def main():
     setup_cli.add_argument('--enable', action='store_true', help='Start on future boots')
     setup_cli.add_argument('--ssh-port', type=number, default=22)
     setup_cli.add_argument('--ports', type=ports_from_text, help='TCP ports, e.g. 18001,18002,18005-18010')
-    setup_cli.add_argument('--max-active', type=capacity, help='Total concurrent user connections (160..8192, default automatic)')
+    setup_cli.add_argument('--max-active', type=capacity, help='Total concurrent user connections (160 or more, default resource-based automatic)')
     for action, desc in [('upgrade','Update an original 2.0/2.1/2.2 pair in place'), ('capacity','Change total connection limit live')]:
         sub = actions.add_parser(action, help=desc)
         flags=sub.add_mutually_exclusive_group(required=action=='capacity')

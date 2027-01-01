@@ -37,7 +37,6 @@ def validate(c):
 
 def router(c):
     text="""global
-    maxconn 20000
     user nobody
     group nogroup
     stats socket /run/bvpn-sstp-router/stats mode 600 level user
@@ -149,7 +148,7 @@ ExecStart={BIN}/usr/sbin/haproxy -db -f {ROOT}/haproxy.cfg
 ProtectHome=true
 ProtectSystem=full
 NoNewPrivileges=true
-LimitNOFILE=65536
+LimitNOFILE=262144
 """+tail
     return result
 
@@ -369,7 +368,7 @@ def install(entry):
     return False
 
 def menu(entry):
-    print('SSTP | 8 TCP links | 20,000 total HAProxy connections')
+    print('SSTP | 8 TCP links | HAProxy automatic capacity')
     while True:
         k=input('1 Install  2 Status  3 Restart  4 Stop  5 Start  6 Logs  7 Remove  0 Back > ').strip()
         if k=='0':

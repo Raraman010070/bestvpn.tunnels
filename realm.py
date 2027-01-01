@@ -38,7 +38,6 @@ listen_transport = "tls;cert=server.crt;key=server.key"
 """
         return s
     s="""global
-    maxconn 10000
 defaults
     mode tcp
     timeout connect 8s
@@ -79,7 +78,7 @@ ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 NoNewPrivileges=yes
-LimitNOFILE=65536
+LimitNOFILE=262144
 UMask=0077
 [Install]
 WantedBy=multi-user.target

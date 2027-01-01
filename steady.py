@@ -29,7 +29,6 @@ def validate(c):
     check(not (set(p)&set(links(c)) or (set(p)|set(links(c)))&{22,c['ssh']}),'Overlapping ports')
 def cfg(c):
     s="""global
-    maxconn 10000
 defaults
     mode tcp
     timeout connect 6s
@@ -85,7 +84,7 @@ ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 NoNewPrivileges=yes
-LimitNOFILE=65536
+LimitNOFILE=262144
 UMask=0077
 [Install]
 WantedBy=multi-user.target

@@ -1,4 +1,13 @@
-# bestvpn.tunnels · v4.10.3 beta
+# bestvpn.tunnels · v4.10.4 beta
+
+### Connection-capacity audit
+
+Options 10–14 (OpenVPN TAP, SSTP, OpenVPN TUN, Realm TLS and Steady-Tun) no longer generate a fixed HAProxy maxconn. HAProxy 2.8 determines its limit from the available descriptor budget (and its SSL/memory constraints). New proxy services request 262144 file descriptors. Reverse engines (Molehill, FRP, Chisel, GOST), XHTTP, Orbien and NPS also receive the larger descriptor budget; their generated configurations do not set a fixed total user connection cap. FOU has no user-space proxy admission limit.
+
+TCP Pilot no longer enforces an absolute 8192-session ceiling: the automatic budget uses the available CPU and RAM, and manual mode permits values above 8192. Its live CPU/RAM protection remains. The entry worker pool relies on the parent admission budget. TLSWrapper and Atlax retain their bounded multi-link/stream designs and resource guards; those are not HAProxy limits and cannot be removed by editing maxconn. Link-pool sizes are not the same as user connection counts. The operating system, upstream engines, RAM, CPU, bandwidth and peer capacity still determine real throughput.
+
+Updating the installer preserves existing service configurations. New settings apply to new installations; an existing TCP Pilot pair may use Upgrade during maintenance. Existing HAProxy pairs require a controlled configuration migration and service restart; active sessions close. No production capacity has been benchmarked by this change.
+
 
 ### Option 5 · Molehill Multi-Port
 
@@ -14,9 +23,9 @@ Option 16 Orbien (China) uses reverse TCP, token and mTLS with 16 shared ready c
 
 Option 15 uses XHTTP + REALITY over TCP with automatic connections. One link port (default 27464) carries up to 128 distinct TCP user ports. Run the ZIP on Ubuntu 24.04 amd64 in Iran using the routed IPv4. Requires Python 3, OpenSSL, systemd, SSH, iproute2 and iptables. Each port must listen on exit loopback. Installation checks listeners and TCP reachability only. Verify each client profile. Manual services are never overwritten. Remove locally first, then optionally over SSH. The embedded Xray 26.4.25 is unmodified. MPL 2.0 license in xhttp-LICENSE and source at https://github.com/XTLS/Xray-core/tree/v26.4.25 . Reinstall before local certificate expiry (730 days).
 
-Option 14 runs Steady-Tun 1.5.0 with HAProxy and mutual TLS. Run the offline ZIP on Ubuntu 24.04 amd64 in Iran. Python 3, OpenSSL, SSH, systemd, iproute2, dpkg-deb and iptables are required. The exit receives the bundled HAProxy packages via SSH. Use the routed Iran IPv4. Enter 1 to 128 distinct TCP user ports with matching Xray listeners on the exit loopback. Reserve one consecutive exit TCP port per user port starting at 27463. Each port keeps 16 idle sessions, renewed after 90 seconds. HAProxy maxconn 10000 covers all sessions, including idle ones. Certificates expire after 730 days. Reinstall before expiry. Removal is local first. For manually installed services use their original management method. See steady-LICENSE for the upstream license.
+Option 14 runs Steady-Tun 1.5.0 with HAProxy and mutual TLS. Run the offline ZIP on Ubuntu 24.04 amd64 in Iran. Python 3, OpenSSL, SSH, systemd, iproute2, dpkg-deb and iptables are required. The exit receives the bundled HAProxy packages via SSH. Use the routed Iran IPv4. Enter 1 to 128 distinct TCP user ports with matching Xray listeners on the exit loopback. Reserve one consecutive exit TCP port per user port starting at 27463. Each port keeps 16 idle sessions, renewed after 90 seconds. HAProxy derives capacity from its file-descriptor budget; there is no fixed installer connection cap. Idle sessions also consume resources. Certificates expire after 730 days. Reinstall before expiry. Removal is local first. For manually installed services use their original management method. See steady-LICENSE for the upstream license.
 
-Option 13 is Realm TLS, TCP only, for Ubuntu 24.04 amd64. Iran uses bundled HAProxy. Exit requires curl, GitHub access for the pinned Realm 2.9.6 archive, OpenSSL and iptables. Allow one consecutive exit TCP port per user port starting at 27462 from the Iran address. Xray must listen on each matching exit loopback port. The entry uses one TLS connection per incoming TCP connection, with maxconn 10000 total. Renew by reinstalling before the certificate expires in 730 days. Existing manual services are not adopted. Removal starts on Iran and optionally continues on the exit.
+Option 13 is Realm TLS, TCP only, for Ubuntu 24.04 amd64. Iran uses bundled HAProxy. Exit requires curl, GitHub access for the pinned Realm 2.9.6 archive, OpenSSL and iptables. Allow one consecutive exit TCP port per user port starting at 27462 from the Iran address. Xray must listen on each matching exit loopback port. The entry uses one TLS connection per incoming TCP connection, with HAProxy automatic capacity. Renew by reinstalling before the certificate expires in 730 days. Existing manual services are not adopted. Removal starts on Iran and optionally continues on the exit.
 
 SSTP option 11 now transfers paired libraries and simulates installation using local packages only. The exit still needs Internet access for building and downloading. Existing tunnels do not need reinstallation.
 
@@ -170,8 +179,8 @@ The exit requires Internet access even with the manager ZIP. It installs build
 dependencies via APT, builds pinned accel-ppp 1.15.0 and sends Ubuntu client
 packages over SSH. Iran needs a working dpkg/apt base but no Internet download.
 The self-signed exit certificate is trusted via the verified SSH session.
-Eight TLS connections carry PPP. HAProxy shares a 20,000 connection cap across
-all ports and checks each backend. This is a software limit, not a capacity test.
+Eight TLS connections carry PPP. HAProxy derives capacity from its file-descriptor
+budget across all ports and checks each backend. This is not a capacity test.
 Monitor RAM and throughput before increasing traffic. Inspect the certificate
 before its five-year expiry and reinstall the pair for renewal.
 Existing standalone test units are never adopted or overwritten. Removal
@@ -192,8 +201,8 @@ SSH transfers the exit files and each host creates its own private key.
 The sixteen layer-3 point-to-point links use 10.98.1.1/2 through 10.98.16.1/2,
 MTU 1400, TCP, pinned peer certificates (825 days), and AES-256-GCM.
 Reserve these address pairs and make Xray reachable at all exit tunnel
-addresses. Restrict direct public access to Xray separately. HAProxy shares
-a 20,000-connection limit across all user ports. This is not a load test.
+addresses. Restrict direct public access to Xray separately. HAProxy uses automatic capacity
+across all user ports. This is not a load test.
 BBR is enabled on both endpoints. Use Status to check every port through
 all sixteen paths. Remove deletes Iran first, then offers optional exit cleanup.
 Updating the menu does not adopt or overwrite existing standalone trial units.
@@ -206,9 +215,9 @@ Existing eight-link pairs keep their saved layout. To migrate, record your ports
   selected release once per install on the exit using official release digests.
   No GitHub access is needed from Iran. Launch with the actual manager ZIP name.
 * For options 1–10 and 12 without downloads on either server, run
-  `python3 -I bestvpn.tunnels-v4.10.3-manager.zip build` on a connected Linux host
+  `python3 -I bestvpn.tunnels-v4.10.4-manager.zip build` on a connected Linux host
   or run `python3 -I build-offline.py` from this checkout. Transfer the resulting
-  `bestvpn.tunnels-v4.10.3-offline.zip` to Iran. Check its SHA256 over a trusted channel.
+  `bestvpn.tunnels-v4.10.4-offline.zip` to Iran. Check its SHA256 over a trusted channel.
   The Offline package workflow also builds this ZIP and runs loopback tests.
   Download and unpack the outer GitHub artifact once to get the executable ZIP.
 * Upstream archives are kept intact: [Molehill](https://github.com/NIyueeE/molehill),
@@ -232,7 +241,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/Raraman010070/bestvpn.tunnel
 Offline: transfer the offline ZIP to `/root/` on Iran with WinSCP (do not
 extract it). Then run:
 ```bash
-python3 -I /root/bestvpn.tunnels-v4.10.3-offline.zip
+python3 -I /root/bestvpn.tunnels-v4.10.4-offline.zip
 ```
 
 Add `verify` to that command to check bundled file checksums without

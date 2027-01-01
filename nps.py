@@ -53,7 +53,7 @@ ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 NoNewPrivileges=yes
-LimitNOFILE=65536
+LimitNOFILE=262144
 UMask=0077
 [Install]
 WantedBy=multi-user.target

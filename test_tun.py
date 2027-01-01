@@ -13,12 +13,12 @@ class Tun(unittest.TestCase):
             self.assertNotEqual(self.t[key],getattr(tap,key))
         self.assertFalse(set(self.t['UNITS'])&set(tap.UNITS))
         self.assertEqual(self.t['FIRST'],27541)
-        self.assertIn('maxconn 12000',tap.router(dict(self.c,links=8)))
+        self.assertNotIn('maxconn',tap.router(dict(self.c,links=8)))
         self.assertEqual(tap.address(1,1),'10.96.51.1')
 
     def test_routes(self):
         cfg=self.t['router'](self.c)
-        self.assertIn('maxconn 20000',cfg)
+        self.assertNotIn('maxconn',cfg)
         self.assertEqual(cfg.count('server link'),128)
         for i in self.t['LINKS']:
             for p in self.c['ports']:

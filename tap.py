@@ -90,7 +90,6 @@ verb 3
 
 def router(c):
     result = f"""global
-    maxconn {20000 if TUN else 12000}
     user nobody
     group nogroup
     stats socket /run/{RUNTIME}/stats mode 600 level user
@@ -224,7 +223,7 @@ WantedBy=multi-user.target
         run(ROOT/'runtime/usr/sbin/haproxy','-c','-f',ROOT/'haproxy.cfg',
             env=dict(os.environ,LD_LIBRARY_PATH=libs(ROOT)),stdout=sys.stderr)
         (SYSTEM/ROUTER).write_text(service('haproxy -db -f haproxy.cfg','Wants='+' '.join(UNITS),
-                                           f'RuntimeDirectory={RUNTIME}\nLimitNOFILE=65536'))
+                                           f'RuntimeDirectory={RUNTIME}\nLimitNOFILE=262144'))
     extra=f'Requires={FILTER}\nAfter={FILTER}' if server else ''
     (SYSTEM/TEMPLATE).write_text(service('openvpn --config %i.conf',extra))
     ctl('daemon-reload')
